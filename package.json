@@ -1,0 +1,10 @@
+{
+  "name": "rpel-ipo-control-room",
+  "version": "7.0.0",
+  "private": true,
+  "description": "RPEL IPO Control Room: static dashboard, no build step",
+  "scripts": {
+    "dev": "npx --yes serve . -l 3000",
+    "dev:python": "python3 -m http.server 3000"
+  }
+}
