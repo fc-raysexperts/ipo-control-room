@@ -1,7 +1,7 @@
 # RPEL IPO Control Room
 
 Static dashboard (plain HTML, CSS and JavaScript). No build step, no dependencies.
-Version 7, last content update 19 October 2026.
+Version 14, last content update 21 October 2026.
 
 ## Folder layout
 
@@ -17,6 +17,7 @@ Where to edit content in `js/app.js`:
 - Data arrays near the top: `STEPS`, `TEAM`, `DOCS`, `PHASES`, `DRHP`, `GLOSS`.
 - One function per tab: `vOverview`, `vRoadmap`, `vElig`, `vTeam`, `vDocs`, `vDrhp`, `vPeers`, `vOrder`, `vFacts`, `vAudit`, `vPlan`, `vPrep`, `vRules`, `vNotes`, `vGloss`, `vSrc`.
 - Tab list: `VIEWS`. Tab to function map: `RENDER`.
+- Emphasis in long paragraphs: use `<b>` for a key figure and `<u>` (amber underline, defined in `css/styles.css`) for the one takeaway of a paragraph. Keep it to a few per paragraph.
 - Inside single-quoted strings, do not type a bare apostrophe (write "shareholders fund", or escape it as `\'`). This broke the page twice during development.
 
 ## Run locally
@@ -44,4 +45,4 @@ Opening `index.html` by double-click also works.
 - `vercel.json` and a meta tag ask search engines not to index the site, but that is not access control.
 - Tick-box progress is saved in each visitor's own browser (localStorage key `rpel-ipo-control-room-v1`). It is not shared between people or devices.
 - The Google Fonts stylesheet loads from the internet. Offline, the page falls back to system fonts.
-- Figures are as of the dates shown on each tab. The "Deck vs model" tab lists numbers that still disagree between the banker deck and the Group model.
+- Figures are as of the dates shown on each tab. Past figures use the first source that holds them: Zoho Books, then the audited accounts, then other official records, then live websites or databases, then documents provided earlier (see the Sources tab). Projections, targets and plans are shown as they stand in the documents. The "FY26 review" tab uses Zoho Books figures only, and "Plan and targets" holds the projections and the items management must settle.
