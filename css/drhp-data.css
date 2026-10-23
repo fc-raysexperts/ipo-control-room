@@ -1,0 +1,24 @@
+/* Styles for the DRHP data tab (added in v15) */
+/* ---- DRHP data ---- */
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 0}
+.chip{background:var(--panel);border:1px solid var(--line);border-radius:99px;padding:6px 13px;font-size:13.5px;font-weight:600;cursor:pointer;color:var(--ink)}
+.chip:hover{border-color:var(--cell2);color:var(--cell2)}
+.sec[id]{scroll-margin-top:76px}
+.ddn{color:var(--muted);font-size:13.5px;margin:8px 2px 0;max-width:92ch}
+.ddh{font-family:var(--hdr);font-size:17px;font-weight:700;margin:22px 0 8px}
+.ddb{display:grid;grid-template-columns:minmax(84px,150px) minmax(0,1fr) minmax(64px,110px);gap:10px;align-items:center;padding:5px 0}
+.ddb .l{font-size:14px}
+.ddb .v{text-align:right;font-variant-numeric:tabular-nums;font-weight:600;font-size:14px}
+.ddb .bar{display:block}
+th small,td small{color:var(--muted);font-weight:400}
+.ddrisk{margin:8px 0 0;padding-left:26px}
+.ddrisk li{margin:3px 0}
+code{font-size:13px;background:var(--soft);padding:1px 5px;border-radius:5px}
+@media (max-width:820px){ .ddb{grid-template-columns:minmax(70px,110px) minmax(0,1fr) 78px} }
+.ddlist{padding:4px 0}
+.ddi{padding:14px 20px;border-top:1px solid var(--line)}
+.ddi:first-child{border-top:0}
+.ddi b{display:block;font-size:15px;margin-bottom:4px}
+.ddi p{margin:0 0 6px;max-width:92ch;line-height:1.5}
+.ddi small{display:block;color:var(--muted);font-size:12.5px}
+@media (max-width:820px){ .ddi{padding:12px 14px} }

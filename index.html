@@ -9,6 +9,8 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/styles.css">
+<link rel="stylesheet" href="css/tabs.css">
+<link rel="stylesheet" href="css/drhp-data.css">
 </head>
 <body>
 <div class="shell">
@@ -16,6 +18,17 @@
   <main id="main"></main>
 </div>
 
+<!-- data first, then the tab code, then the core app (order matters) -->
+<script src="js/data/figures.js"></script>
+<script src="js/views/figures.js"></script>
+<script src="js/data/week-plan.js"></script>
+<script src="js/data/chapters.js"></script>
+<script src="js/data/drive-snapshot.js"></script>
+<script src="js/data/docs-map.js"></script>
+<script src="js/data/drhp-risk.js"></script>
+<script src="js/data/drhp-newer.js"></script>
+<script src="js/views/week-checklist-drive.js"></script>
+<script src="js/views/drhp-data.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

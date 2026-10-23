@@ -1,24 +1,64 @@
 # RPEL IPO Control Room
 
 Static dashboard (plain HTML, CSS and JavaScript). No build step, no dependencies.
-Version 14, last content update 21 October 2026.
+Version 16, last content update 23 October 2026.
 
 ## Folder layout
 
 ```
-index.html        page shell
-css/styles.css    all styles (light and dark theme variables at the top)
-js/app.js         all content and logic
-vercel.json       Vercel settings (no-index headers)
-package.json      only holds the dev shortcuts
+index.html                          page shell; loads the files below in this order
+css/styles.css                      base styles (light and dark theme variables at the top)
+css/tabs.css                        styles for This week, Checklist status and Drive sync
+css/drhp-data.css                   styles for the DRHP data tab
+js/data/figures.js                  the numbers that appear on more than one tab, kept once (edit the numbers here)
+js/data/week-plan.js                the week plan (23 to 30 Oct 2026), pre-IPO steps, timeline, risks
+js/data/chapters.js                 the 34 DRHP chapters: status, evidence, owner
+js/data/drive-snapshot.js           snapshot of the data-room folders (23 Oct 2026)
+js/data/docs-map.js                 which data-room folders belong to which document group
+js/data/drhp-risk.js                risk-factor titles of the Final DRHP
+js/data/drhp-newer.js               "Newer than the Final DRHP" rows
+js/views/figures.js                 the code behind the figures and the Figures tab (normally not edited)
+js/views/week-checklist-drive.js    code of the This week, Checklist status and Drive sync tabs
+js/views/drhp-data.js               code and figures of the DRHP data tab (16 sections)
+js/app.js                           core: saved state, navigation and the original tabs
+docs/CHANGELOG.md                   what changed in each version
+vercel.json                         Vercel settings (no-index headers)
+package.json                        only holds the dev shortcuts
 ```
 
-Where to edit content in `js/app.js`:
-- Data arrays near the top: `STEPS`, `TEAM`, `DOCS`, `PHASES`, `DRHP`, `GLOSS`.
-- One function per tab: `vOverview`, `vRoadmap`, `vElig`, `vTeam`, `vDocs`, `vDrhp`, `vPeers`, `vOrder`, `vFacts`, `vAudit`, `vPlan`, `vPrep`, `vRules`, `vNotes`, `vGloss`, `vSrc`.
-- Tab list: `VIEWS`. Tab to function map: `RENDER`.
+The scripts in `index.html` must stay in this order: `js/data/figures.js` and `js/views/figures.js` first, then the other data files, then the tab files, then `js/app.js`.
+
+## Which file to edit
+
+| To change | Edit |
+|---|---|
+| A number that appears on more than one tab (revenue, profit, net worth, borrowings, order book, shares and holdings, loans, contingent liabilities) | `js/data/figures.js` (change the `v` of that figure; see Figures below) |
+| A task in the week plan, a pre-IPO step, the timeline, a risk | `js/data/week-plan.js` |
+| Status, evidence or owner of a DRHP chapter | `js/data/chapters.js` |
+| The saved Drive folder counts | `js/data/drive-snapshot.js` |
+| A fact that is newer than the DRHP | `js/data/drhp-newer.js` (one row per fact: topic, text, date and source) |
+| Risk-factor titles | `js/data/drhp-risk.js` |
+| A figure or table on the DRHP data tab | `js/views/drhp-data.js` (one `ddSec(...)` per section, tables made by `ddTbl(...)`) |
+| The original tabs (Start here, Roadmap, Can we list, Order book, FY26 review, Plan and targets and so on) | `js/app.js` (one function per tab: `vOverview`, `vRoadmap`, `vElig`, `vTeam`, `vDocs`, `vDrhp`, `vPeers`, `vOrder`, `vFacts`, `vAudit`, `vPlan`, `vPrep`, `vRules`, `vNotes`, `vGloss`, `vSrc`) |
+| The tab list or its order | `VIEWS` and `RENDER` in `js/app.js` |
+| Colours, spacing, tables | `css/styles.css` (base), `css/tabs.css`, `css/drhp-data.css` |
+
+Because the data sits in small files, a normal update usually changes one or two of them and nothing else.
+
+Writing rules:
 - Emphasis in long paragraphs: use `<b>` for a key figure and `<u>` (amber underline, defined in `css/styles.css`) for the one takeaway of a paragraph. Keep it to a few per paragraph.
-- Inside single-quoted strings, do not type a bare apostrophe (write "shareholders fund", or escape it as `\'`). This broke the page twice during development.
+- Inside single-quoted strings in the `.js` files, do not type a bare apostrophe (write "shareholders fund", or escape it as `\'`). This broke the page three times during development. Rows in `js/data/drhp-newer.js` are in double quotes, so apostrophes are safe there.
+
+## Figures
+
+`js/data/figures.js` holds the numbers that appear on more than one tab, once each (46 of them, in 7 groups). The Figures tab lists every figure with its value, date, source and the tabs that use it.
+
+- **How a tab uses a figure.** In the text, the number is replaced by its key in double curly brackets, for example `₹{{rev_fy26}} Cr`. Each time a tab is drawn, `fx()` in `js/views/figures.js` swaps in the value. Code that needs the number itself writes `FIGN('ob_price')`.
+- **Changing a number.** Change `v` in `js/data/figures.js`, save, reload. Do not rename the key. About 240 places in the text follow.
+- **Worked-out figures.** Six figures are calculated from others (billed to date, opening FY27 order book, still to bill, the promoters' shares and holding, the factory cost). They have `f:function(g){...}` instead of `v`. Edit the figures they use, not these.
+- **What stays as typed text.** Percentages, gaps and multiples worked out from a figure (for example the staircase on Plan and targets, or 45.0% after the issue) are typed text, because they depend on the date and on choices made in the sentence. The note on each figure says where this applies. The ₹400 Cr issue size is also left as text: it is the same number as the SEBI minimum offer, so a blind swap would change the wrong sentences. ₹10.13 Cr (Mayur Dyechem) is left as text for the same kind of reason.
+- **Adding a figure.** Add one line to `js/data/figures.js` (copy a neighbouring line, give it a new key, a value, a date and a source), then write `{{newkey}}` in place of the number wherever it appears in a string. Every occurrence must mean the same thing.
+- **Live feed later.** A figure can be overridden without touching any tab: set `window.FIG_LIVE = { rev_fy26: { v: 410.2, asof: '31 Mar 2026', src: 'Zoho Books' } }` before `js/app.js` loads, or call `figApply({ ... })` after a fetch. The page then redraws, and the Figures tab marks the figure as live. A server function that returns this shape is all a live version needs.
 
 ## Run locally
 
@@ -41,8 +81,10 @@ Opening `index.html` by double-click also works.
 
 ## Read before sharing the live link
 
-- This page holds unpublished IPO plans, audited and provisional financials, and valuation views of a company that has not yet filed its DRHP. Do not leave it on an open public URL. Keep the Git repository private and switch on Vercel Deployment Protection (Project, Settings, Deployment Protection), or put it behind a password, and share only with the Board, bankers and counsel.
+- This page holds unpublished IPO plans, audited and provisional financials, bank terms, litigation, the auditors' queries and valuation views of a company that has not yet filed its DRHP. Do not leave it on an open public URL. Keep the Git repository private and switch on Vercel Deployment Protection (Project, Settings, Deployment Protection), or put it behind a password, and share only with the Board, bankers and counsel.
 - `vercel.json` and a meta tag ask search engines not to index the site, but that is not access control.
 - Tick-box progress is saved in each visitor's own browser (localStorage key `rpel-ipo-control-room-v1`). It is not shared between people or devices.
+- Drive sync: the "Quick check" and "Full re-scan" buttons work only when the page is opened inside Claude with the Google Drive connection. On Vercel they are hidden and the tab shows the saved snapshot in `js/data/drive-snapshot.js`.
 - The Google Fonts stylesheet loads from the internet. Offline, the page falls back to system fonts.
 - Figures are as of the dates shown on each tab. Past figures use the first source that holds them: Zoho Books, then the audited accounts, then other official records, then live websites or databases, then documents provided earlier (see the Sources tab). Projections, targets and plans are shown as they stand in the documents. The "FY26 review" tab uses Zoho Books figures only, and "Plan and targets" holds the projections and the items management must settle.
+- Contingent liabilities, Mayur Dyechem and income tax AY 2022-23 on the DRHP data tab follow the audited Note 28(i) as quoted in the chat of 18 October 2026. Check them against the audited FY26 accounts before the page is shown outside the team.
