@@ -1,0 +1,161 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { makePdf, startMockDrive, startMockGemini, interactionReply } from './helpers.js';
+
+const BIN = fileURLToPath(new URL('../bin/ingest.js', import.meta.url));
+const FOLDER = 'application/vnd.google-apps.folder';
+
+function cli(args, env) {
+  return new Promise((resolve) => {
+    const p = spawn(process.execPath, [BIN, ...args], { env: { PATH: process.env.PATH, ...env } });
+    let out = '';
+    p.stdout.on('data', (d) => (out += d));
+    p.stderr.on('data', (d) => (out += d));
+    p.on('close', (code) => resolve({ code, out }));
+  });
+}
+
+async function world(handler) {
+  const nodes = [
+    { id: 'ROOT', name: 'Data room', mime: FOLDER },
+    { id: 'F', name: 'Capital Structure', parent: 'ROOT', mime: FOLDER },
+    { id: 'a', name: 'a.txt', parent: 'F', mime: 'text/plain', data: Buffer.from('Share capital of Rs 10 crore is stated in this text file.'), modified: 'x' },
+  ];
+  const drive = await startMockDrive('ROOT', nodes);
+  const gem = await startMockGemini(handler);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-'));
+  const env = {
+    GEMINI_API_KEY: 'AIzaSyTESTKEY1234567890', GEMINI_API_BASE: gem.url, GOOGLE_API_BASE: drive.url, GOOGLE_TOKEN_URL: drive.url + '/token',
+    GOOGLE_CLIENT_ID: 'client-id-123456', GOOGLE_CLIENT_SECRET: 'secret', GOOGLE_REFRESH_TOKEN: 'RT', GDRIVE_ROOT_FOLDER_ID: 'ROOT',
+    INGEST_STATE_FILE: path.join(dir, 'store.json'), GEMINI_RPM_TARGET: '600', GITHUB_STEP_SUMMARY: path.join(dir, 'summary.md'),
+  };
+  return { drive, gem, env, dir, close: async () => { await drive.close(); await gem.close(); } };
+}
+
+test('doctor passes when everything works, never prints a full key, and writes a summary', async () => {
+  const w = await world(async (call) => {
+    if (call.body.input.some((p) => p.type === 'document')) return interactionReply({ total: 1234 });
+    return interactionReply({ ok: true, say: 'ready' });
+  });
+  try {
+    const r = await cli(['doctor'], w.env);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /text answer works with style=interactions/);
+    assert.match(r.out, /PDF input works/);
+    assert.match(r.out, /All checks passed/);
+    assert.ok(!r.out.includes('AIzaSyTESTKEY1234567890'), 'the key must never be printed');
+    assert.match(fs.readFileSync(w.env.GITHUB_STEP_SUMMARY, 'utf8'), /All checks passed/);
+    assert.equal(w.gem.calls.length, 2);
+  } finally { await w.close(); }
+});
+
+test('doctor finds the working setting when Google refuses "thinking_level", and says what to set', async () => {
+  const w = await world(async (call) => {
+    if (call.body.generation_config && call.body.generation_config.thinking_level) return { status: 400, json: { error: { message: 'Unknown name "thinking_level"' } } };
+    if (call.body.input && call.body.input.some((p) => p.type === 'document')) return interactionReply({ total: 1234 });
+    return interactionReply({ ok: true, say: 'ready' });
+  });
+  try {
+    const r = await cli(['doctor'], w.env);
+    assert.equal(r.code, 1, r.out); // not ready until the setting is changed
+    assert.match(r.out, /text answer works with style=interactions, thinking=\(off\)/);
+    assert.match(r.out, /GEMINI_THINKING=off/);
+    assert.match(r.out, /GEMINI_API_STYLE=interactions/);
+    assert.match(r.out, /set the variables listed above/);
+    // and with that setting the run works
+    const ok = await cli(['doctor'], { ...w.env, GEMINI_THINKING: 'off' });
+    assert.equal(ok.code, 0, ok.out);
+  } finally { await w.close(); }
+});
+
+test('doctor reports a bad key plainly and exits with an error', async () => {
+  const w = await world(async () => ({ status: 400, json: { error: { message: 'API key not valid. Please pass a valid API key.' } } }));
+  try {
+    const r = await cli(['doctor'], w.env);
+    assert.equal(r.code, 1);
+    assert.match(r.out, /FAIL .*\[auth\]/);
+  } finally { await w.close(); }
+});
+
+test('doctor reports an expired Google token plainly', async () => {
+  const w = await world(async () => interactionReply({ ok: true, say: 'ready' }));
+  try {
+    const r = await cli(['doctor'], { ...w.env, GOOGLE_REFRESH_TOKEN: 'EXPIRED' });
+    assert.equal(r.code, 1);
+    assert.match(r.out, /Google sign-in failed: Bad refresh token/);
+  } finally { await w.close(); }
+});
+
+test('run: discovers, reads the file, prints the summary; status then shows it; a second run makes no calls', async () => {
+  const w = await world(async () => interactionReply({
+    doc: { type: 'other', matches_expected: true, title: 'x', date: null, parties: [], readable: true, note: null }, facts: [], records: [], flags: [],
+  }));
+  try {
+    const r = await cli(['run'], w.env);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Calls today: 1 of 450/);
+    assert.match(r.out, /1 done, 0 waiting/);
+    assert.match(r.out, /First listing: these 1 files form the first pass/);
+    assert.match(r.out, /First pass \(all files found on the first listing\): 1 of 1 analysed, 0 waiting/);
+    assert.match(r.out, /First pass finished; edited and newly added files are now handled/);
+    const st = await cli(['status'], w.env);
+    assert.equal(st.code, 0);
+    assert.match(st.out, /done: 1/);
+    assert.match(st.out, /First pass: 1 of 1 analysed/);
+    const r2 = await cli(['run'], w.env);
+    assert.match(r2.out, /this run: 0/);
+    assert.equal(w.gem.calls.length, 1);
+    const rb = await cli(['rebuild'], w.env);
+    assert.equal(rb.code, 0);
+    assert.match(rb.out, /files: 1/);
+  } finally { await w.close(); }
+});
+
+test('run without a Gemini key stops with a clear sentence; an unknown command prints usage', async () => {
+  const w = await world(async () => interactionReply({}));
+  try {
+    const r = await cli(['run'], { ...w.env, GEMINI_API_KEY: '' });
+    assert.equal(r.code, 1);
+    assert.match(r.out, /GEMINI_API_KEY is not set/);
+    const u = await cli(['wat'], w.env);
+    assert.equal(u.code, 2);
+    assert.match(u.out, /Use: doctor \| discover/);
+  } finally { await w.close(); }
+});
+
+test('manifest writes the file register as an Excel-friendly CSV, before and after the work, with no Gemini call', async () => {
+  const w = await world(async () => interactionReply({
+    doc: { type: 'other', matches_expected: true, title: 'x', date: null, parties: [], entity: 'Rays Power Experts Limited', period_covered: null, summary: 'A short statement of the share capital, with a comma.', readable: true, note: null },
+    facts: [], records: [], notes: [], flags: [],
+  }));
+  const out = path.join(w.dir, 'register.csv');
+  try {
+    const d = await cli(['discover'], w.env);
+    assert.equal(d.code, 0, d.out);
+    let m = await cli(['manifest', '--out', out], w.env);
+    assert.equal(m.code, 0, m.out);
+    assert.match(m.out, /File register written to .*register\.csv: 1 rows/);
+    let csv = fs.readFileSync(out, 'utf8');
+    assert.equal(csv.charCodeAt(0), 0xfeff);
+    assert.match(csv, /Capital Structure,a\.txt,/);
+    assert.match(csv, /,Waiting,Day 1,/);
+    assert.equal(w.gem.calls.length, 0);
+    // restricting the run to a pattern that matches nothing makes no call; then a real run, then the register shows it
+    const none = await cli(['run', '--no-discover', '--only', 'zzz-no-match'], w.env);
+    assert.equal(none.code, 0, none.out);
+    assert.equal(w.gem.calls.length, 0);
+    const r = await cli(['run', '--limit', '1'], w.env);
+    assert.equal(r.code, 0, r.out);
+    m = await cli(['manifest', '--out', out], w.env);
+    csv = fs.readFileSync(out, 'utf8');
+    assert.match(csv, /,Analysis done,,\d{4}-\d{2}-\d{2} \d{2}:\d{2},/);
+    assert.match(csv, /"A short statement of the share capital, with a comma\."/);
+    assert.match(m.out, /Analysed per day:\n\s+\d{4}-\d{2}-\d{2}: 1 file\(s\) analysed/);
+    assert.match(fs.readFileSync(w.env.GITHUB_STEP_SUMMARY, 'utf8'), /File register/);
+  } finally { await w.close(); }
+});

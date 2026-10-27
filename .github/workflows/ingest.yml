@@ -1,0 +1,104 @@
+# Reads the IPO data room from Google Drive into the database, one file per Gemini call, inside the FREE limits.
+# Runs by itself every day. Nothing needs to be started by hand after the one-time setup (see pipeline/README.md).
+# The "Run workflow" button (Actions > Data room ingest) is only a safety net for a day when you want to start a run yourself.
+name: Data room ingest
+
+on:
+  schedule:
+    # Google's free quota day ends at midnight Pacific time = 12:30 IST (summer) or 13:30 IST (winter).
+    # 08:17 UTC = 13:47 IST, so the first run always starts on a fresh quota day.
+    - cron: '17 8 * * *'
+    # Top-up run later the same quota day. It only uses what is left of the day's allowance
+    # (the counter is shared through the database), so it can never add up to more than the daily cap.
+    - cron: '17 20 * * *'
+  workflow_dispatch:
+    inputs:
+      command:
+        description: 'What to do (run is the normal one; doctor checks all connections; manifest only rewrites the file register)'
+        type: choice
+        default: run
+        options: [run, doctor, status, discover, retry, rebuild, manifest]
+      limit:
+        description: 'Optional: stop after this many files (leave empty for a full day)'
+        type: string
+        required: false
+        default: ''
+      only:
+        description: 'Optional: only files whose folder path or name matches this text (leave empty for all)'
+        type: string
+        required: false
+        default: ''
+
+# Never two runs at the same time: a second one waits for the first.
+concurrency:
+  group: ingest
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 175
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: pipeline/package-lock.json
+
+      - name: Install
+        run: npm ci --prefix pipeline
+
+      - name: ${{ inputs.command || 'run' }}
+        # The typed values are passed as environment variables, never pasted into the command line.
+        run: |
+          args=()
+          if [ -n "$IN_ONLY" ]; then args+=(--only "$IN_ONLY"); fi
+          if [ -n "$IN_LIMIT" ]; then args+=(--limit "$IN_LIMIT"); fi
+          node pipeline/bin/ingest.js "${IN_COMMAND:-run}" "${args[@]}"
+        env:
+          IN_COMMAND: ${{ inputs.command }}
+          IN_ONLY: ${{ inputs.only }}
+          IN_LIMIT: ${{ inputs.limit }}
+          # secrets (Settings > Secrets and variables > Actions > Secrets)
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          UPSTASH_REDIS_REST_URL: ${{ secrets.UPSTASH_REDIS_REST_URL }}
+          UPSTASH_REDIS_REST_TOKEN: ${{ secrets.UPSTASH_REDIS_REST_TOKEN }}
+          # optional variables (Settings > Secrets and variables > Actions > Variables); empty = built-in default
+          GDRIVE_ROOT_FOLDER_ID: ${{ vars.GDRIVE_ROOT_FOLDER_ID }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GEMINI_API_STYLE: ${{ vars.GEMINI_API_STYLE }}
+          GEMINI_THINKING: ${{ vars.GEMINI_THINKING }}
+          GEMINI_DAILY_CAP: ${{ vars.GEMINI_DAILY_CAP }}
+          GEMINI_RPM_TARGET: ${{ vars.GEMINI_RPM_TARGET }}
+          SKIP_PATHS: ${{ vars.SKIP_PATHS }}
+
+      # The file register: every file in Drive, in work order, with "Analysis done" / "Waiting" and the day it was analysed.
+      # Written after every run (also after a stopped one) and kept as a download on the run page for 30 days.
+      - name: File register
+        if: always() && inputs.command != 'doctor'
+        continue-on-error: true
+        run: node pipeline/bin/ingest.js manifest --out file-register.csv
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          UPSTASH_REDIS_REST_URL: ${{ secrets.UPSTASH_REDIS_REST_URL }}
+          UPSTASH_REDIS_REST_TOKEN: ${{ secrets.UPSTASH_REDIS_REST_TOKEN }}
+          GDRIVE_ROOT_FOLDER_ID: ${{ vars.GDRIVE_ROOT_FOLDER_ID }}
+          GEMINI_DAILY_CAP: ${{ vars.GEMINI_DAILY_CAP }}
+
+      - name: Keep the file register
+        if: always() && inputs.command != 'doctor' && hashFiles('file-register.csv') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: file-register
+          path: file-register.csv
+          retention-days: 30

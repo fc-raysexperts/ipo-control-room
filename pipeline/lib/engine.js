@@ -1,0 +1,422 @@
+// The run loop: find files, queue them, and push each one through Gemini inside the free limits.
+//   discover()  - lists the Drive folder (no Gemini), adds new/changed files to the queue
+//   runQueue()  - takes pending files in order; one file (or one window of a long file) = one Gemini call
+// Order of work: the "baseline" (every file found on the first listing) is finished completely first.
+// Only after that do edited files ("update") and then brand-new files ("new") get their turn.
+// Everything is saved as it goes, so a stopped run simply continues next time.
+import { classify, prepare, expandArchive } from './convert.js';
+import { route } from './routes.js';
+import { RECIPES, buildSchema } from './recipes.js';
+import { SYSTEM, userText } from './prompt.js';
+import { GeminiError, parseJsonAnswer } from './gemini.js';
+import { DailyCapReached } from './limiter.js';
+import { validateAnswer, mergeResults } from './validate.js';
+import { Resolver } from './resolve.js';
+import { AppError, md5, log, nextPacificReset, istString } from './util.js';
+
+export class FatalError extends Error {}
+
+export function kindOf(name, mime) {
+  if (mime === 'application/vnd.google-apps.document' || mime === 'application/vnd.google-apps.presentation') return 'pdf';
+  if (mime === 'application/vnd.google-apps.spreadsheet') return 'excel';
+  return classify(name, mime);
+}
+
+function initialStatus(rec, cfg) {
+  const full = `${rec.path}/${rec.name}`;
+  for (const s of cfg.skipPaths) {
+    try { if (new RegExp(s, 'i').test(full)) return { status: 'skipped', reason: 'skip-list' }; } catch { /* bad pattern */ }
+  }
+  if (rec.kind === 'media') return { status: 'skipped', reason: `video/audio files are not read (${rec.mime || rec.name})` };
+  if (rec.kind === 'unsupported') return { status: 'skipped', reason: `unsupported file type (${rec.mime || 'unknown'})` };
+  return { status: 'pending', reason: null };
+}
+
+const BATCH_RANK = { baseline: 0, update: 1, new: 2 };
+export const batchOf = (r) => r.batch || 'baseline'; // records written before batches existed count as baseline
+const cmp = (a, b) => ((BATCH_RANK[batchOf(a)] ?? 1) - (BATCH_RANK[batchOf(b)] ?? 1)) || (a.priority - b.priority) || ((a.path + '/' + a.name) < (b.path + '/' + b.name) ? -1 : 1);
+const clipText = (x, n) => { const t = String(x || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
+
+// ---------- discovery ----------
+export async function discover(ctx) {
+  const { cfg, store, drive } = ctx;
+  const t0 = Date.now();
+  const listing = await drive.walk(cfg.rootFolderId, { onProgress: ctx.onProgress });
+  const existing = await store.hgetall('files');
+  const baseline = await store.get('baseline'); // set once, after the very first listing
+  const stamp = new Date().toISOString();
+  const changed = {};
+  const seen = new Set();
+  const c = { total: listing.files.length, folders: listing.folders, added: 0, updated: 0, gone: 0, reset: 0, baseline: !baseline };
+  for (const f of listing.files) {
+    seen.add(f.id);
+    const fp = f.md5 || `${f.modified}|${f.size}`;
+    const { recipe, priority } = route(f.path, f.name);
+    const kind = kindOf(f.name, f.mime);
+    const old = existing[f.id];
+    const base = { id: f.id, name: f.name, path: f.path, mime: f.mime, size: f.size, fp, modified: f.modified, kind, recipe, priority, depth: 0 };
+    if (!old) {
+      const rec = { ...base, batch: baseline ? 'new' : 'baseline', addedAt: stamp, tries: 0, calls: 0, ...initialStatus({ ...base }, cfg) };
+      changed[f.id] = rec; c.added++;
+    } else if (old.fp !== fp) {
+      // an edited file that was already analysed goes to the "update" batch; one still waiting keeps its place
+      const wasDone = old.status === 'done' || (old.status === 'gone' && old.prevStatus === 'done');
+      const rec = { ...old, ...base, batch: wasDone ? 'update' : batchOf(old), changedAt: stamp, tries: 0, error: null, permanent: false, dropped: false, ...initialStatus({ ...base }, cfg) };
+      changed[f.id] = rec; c.updated++;
+    } else {
+      const want = initialStatus({ ...base }, cfg);
+      const moved = old.recipe !== recipe || old.priority !== priority || old.kind !== kind || old.path !== f.path || old.name !== f.name;
+      let rec = old;
+      if (moved) rec = { ...old, recipe, priority, kind, path: f.path, name: f.name };
+      if (old.status === 'skipped' && want.status === 'pending') rec = { ...rec, status: 'pending', reason: null };
+      else if (old.status === 'pending' && want.status === 'skipped') rec = { ...rec, ...want };
+      else if (old.status === 'gone') {
+        // The file is back unchanged. If its results were already withdrawn it has to be read again; otherwise it simply returns.
+        if (old.dropped) rec = { ...rec, status: want.status, reason: want.reason, batch: 'update', changedAt: stamp, dropped: false, tries: 0, error: null };
+        else rec = { ...rec, status: want.status === 'skipped' ? 'skipped' : (old.prevStatus && old.prevStatus !== 'gone' ? old.prevStatus : want.status), reason: want.reason, dropped: false };
+      }
+      if (rec !== old) { changed[f.id] = rec; c.reset++; }
+    }
+  }
+  for (const [id, rec] of Object.entries(existing)) {
+    if (!rec.parent && !seen.has(id) && rec.status !== 'gone') { changed[id] = { ...rec, status: 'gone', prevStatus: rec.status, dropped: false, goneAt: stamp }; c.gone++; }
+  }
+  // children of archives whose archive changed or disappeared are re-created when the archive is opened again
+  const reopened = new Set(Object.values(changed).filter((r) => r.kind === 'zip' || r.kind === 'rar').map((r) => r.id));
+  for (const [id, rec] of Object.entries(existing)) {
+    if (rec.parent && reopened.has(rec.parent) && rec.status !== 'gone') changed[id] = { ...rec, status: 'gone', prevStatus: rec.status, dropped: false, goneAt: stamp };
+  }
+  await store.hset('files', changed);
+  if (!baseline && listing.files.length) {
+    const n = Object.values({ ...existing, ...changed }).filter((r) => batchOf(r) === 'baseline' && r.status !== 'gone').length;
+    await store.set('baseline', { ts: stamp, total: n, listed: listing.files.length });
+  }
+  await store.set('lastdiscover', { ts: new Date().toISOString(), ...c, seconds: Math.round((Date.now() - t0) / 1000) });
+  return c;
+}
+
+// ---------- resolver persistence ----------
+// Notes are stored in 16 shards (by the first hex character of their id) so that no single saved value grows too large.
+export const NOTE_SHARDS = '0123456789abcdef'.split('');
+export async function loadResolver(store) {
+  const [facts, inbox, types] = await Promise.all([store.get('facts'), store.get('inbox'), store.get('rec_types')]);
+  const list = types || [];
+  const recs = await store.mget(list.map((t) => `rec:${t}`));
+  const records = {};
+  list.forEach((t, i) => { records[t] = recs[i] || {}; });
+  const shards = await store.mget(NOTE_SHARDS.map((c) => `notes:${c}`));
+  const notes = Object.assign({}, ...shards.map((x) => x || {}));
+  return new Resolver({ facts: facts || {}, inbox: inbox || [], records, notes });
+}
+export async function saveResolver(store, r) {
+  if (r.dirty.facts) { await store.set('facts', r.facts); r.dirty.facts = false; }
+  if (r.dirty.inbox) { await store.set('inbox', r.inbox); r.dirty.inbox = false; }
+  if (r.dirty.records.size) {
+    for (const t of r.dirty.records) await store.set(`rec:${t}`, r.records[t]);
+    await store.set('rec_types', Object.keys(r.records));
+    r.dirty.records.clear();
+  }
+  if (r.dirty.notes.size) {
+    for (const c of r.dirty.notes) {
+      const part = {};
+      for (const [id, n] of Object.entries(r.notes)) if (id[0] === c) part[id] = n;
+      await store.set(`notes:${c}`, part);
+    }
+    r.dirty.notes.clear();
+  }
+}
+
+// ---------- the queue ----------
+export async function runQueue(ctx) {
+  const { cfg, store, drive, gemini, limiter } = ctx;
+  const now = ctx.now || (() => Date.now());
+  const sleep = ctx.sleep;
+  const deadline = ctx.deadline ?? now() + cfg.runBudgetMinutes * 60000;
+  const files = await store.hgetall('files');
+  const resolver = ctx.resolver || await loadResolver(store);
+  const dirty = {};
+  const archiveCache = new Map();
+  const stats = { done: 0, failed: 0, deferred: 0, expanded: 0, partial: [], failures: [], callsBefore: limiter.used, filesLimit: ctx.limit || Infinity, started: 0, dropped: 0 };
+  let stopReason = null;
+  let fatal = null;
+  let consecutiveBad = 0;
+  let successes = 0;
+  let flushChain = Promise.resolve();
+
+  // Files that disappeared from Drive: withdraw what they contributed, once. Children of an archive that is about to be
+  // opened again wait until it has been opened, because some of them may simply be back.
+  const dropGone = async () => {
+    for (const r of Object.values(files)) {
+      if (r.status !== 'gone' || r.dropped) continue;
+      if (r.parent && files[r.parent] && files[r.parent].status === 'pending') continue;
+      resolver.dropFile(r.id);
+      await store.del(`res:${r.id}`);
+      touch({ ...r, dropped: true });
+      stats.dropped++;
+    }
+  };
+  const queue = Object.values(files).filter((r) => r.status === 'pending' && (!ctx.only || ctx.only.test(`${r.path}/${r.name}`))).sort(cmp);
+  const taken = new Set();
+  const take = () => {
+    for (const r of queue) if (!taken.has(r.id) && files[r.id].status === 'pending') { taken.add(r.id); return files[r.id]; }
+    return null;
+  };
+  const touch = (rec) => { dirty[rec.id] = rec; files[rec.id] = rec; };
+  const flush = () => {
+    flushChain = flushChain.then(async () => {
+      const snap = { ...dirty };
+      for (const k of Object.keys(snap)) delete dirty[k];
+      if (Object.keys(snap).length) await store.hset('files', snap);
+      await saveResolver(store, resolver);
+    });
+    return flushChain;
+  };
+
+  await dropGone();
+
+  // ----- reading bytes (from Drive, or from inside an archive) -----
+  async function loadBytes(rec) {
+    if (!rec.parent) return (await drive.download(rec)).buf;
+    const entries = await archiveEntries(files[rec.parent]);
+    const buf = entries.get(rec.inner);
+    if (!buf) throw new AppError('The file is no longer inside the archive', 'ARCHIVE');
+    return buf;
+  }
+  function archiveEntries(arc) {
+    if (!arc) return Promise.reject(new AppError('Archive record missing', 'ARCHIVE'));
+    if (archiveCache.has(arc.id)) return archiveCache.get(arc.id);
+    const p = (async () => {
+      const buf = await loadBytes(arc);
+      const list = await expandArchive(arc.kind, buf, cfg);
+      return new Map(list.map((e) => [e.path, e.data]));
+    })();
+    archiveCache.set(arc.id, p);
+    p.catch(() => archiveCache.delete(arc.id));
+    if (archiveCache.size > 2) archiveCache.delete(archiveCache.keys().next().value);
+    return p;
+  }
+
+  async function expandRecord(rec) {
+    const entries = await archiveEntries(rec);
+    const ids = new Set();
+    for (const [p, data] of entries) {
+      const innerName = p.split('/').pop();
+      const dir = p.includes('/') ? '/' + p.split('/').slice(0, -1).join('/') : '';
+      const id = `${rec.id}::${p}`;
+      ids.add(id);
+      const fp = md5(data);
+      const old = files[id];
+      if (old && old.fp === fp && old.status !== 'gone') continue;
+      if (old && old.fp === fp && old.status === 'gone' && !old.dropped) { // the same file is still inside the archive
+        touch({ ...old, status: old.prevStatus && old.prevStatus !== 'gone' ? old.prevStatus : 'pending', dropped: false });
+        if (files[id].status === 'pending') queue.push(files[id]);
+        continue;
+      }
+      const kind = classify(innerName, '');
+      const childPath = `${rec.path}/${rec.name}${dir}`;
+      const { recipe, priority } = route(childPath, innerName);
+      const child = { id, name: innerName, path: childPath, mime: '', size: data.length, fp, kind, recipe, priority, batch: batchOf(rec), addedAt: new Date().toISOString(), tries: 0, calls: 0, parent: rec.id, inner: p, depth: (rec.depth || 0) + 1 };
+      Object.assign(child, child.depth > cfg.archiveDepth ? { status: 'skipped', reason: 'archives nested too deeply' } : initialStatus(child, cfg));
+      touch(child);
+      if (child.status === 'pending') queue.push(child);
+    }
+    for (const r of Object.values(files)) if (r.parent === rec.id && !ids.has(r.id) && r.status !== 'gone') touch({ ...r, status: 'gone', prevStatus: r.status, dropped: false, goneAt: new Date().toISOString() });
+    queue.sort(cmp);
+    rec.status = 'done'; rec.expanded = entries.size; rec.doneAt = new Date().toISOString(); rec.error = null;
+    stats.expanded++;
+    await dropGone();
+  }
+
+  // ----- one Gemini call, with waiting and retrying -----
+  async function callWindow(rec, prep, win, built, prior, schema) {
+    const text = userText({ rec, prep, win, prior });
+    let lastErr;
+    for (let attempt = 1; attempt <= cfg.maxTries; attempt++) {
+      const ticket = await limiter.acquire(win.tokens);
+      rec.calls = (rec.calls || 0) + 1;
+      try {
+        const res = await gemini.generate({ system: SYSTEM, userText: text, parts: built.parts, schema });
+        ticket.done(res.usage.total);
+        return parseJsonAnswer(res.text);
+      } catch (e) {
+        if (!(e instanceof GeminiError)) throw e;
+        lastErr = e;
+        if (e.kind === 'rate_day') { limiter.markExhausted(); throw new DailyCapReached(`Google says today's quota is used: ${e.message}`); }
+        if (e.kind === 'rate_minute') { await sleep(Math.max(e.retryAfterMs || 0, 15000 * attempt)); continue; }
+        if (e.kind === 'server' || e.kind === 'bad_json') { await sleep(5000 * attempt); continue; }
+        throw e;
+      }
+    }
+    throw lastErr;
+  }
+
+  async function processOne(rec) {
+    if (rec.kind === 'zip' || rec.kind === 'rar') { await expandRecord(rec); return 'ok'; }
+    const recipe = RECIPES[rec.recipe] || RECIPES.general;
+    const schema = buildSchema(recipe);
+    const buf = await loadBytes(rec);
+    const prep = await prepare({ kind: rec.kind, buf, name: rec.name }, cfg);
+    rec.pages = prep.pages; rec.nWindows = prep.windows.length;
+    if (!limiter.tryReserve(prep.windows.length)) { rec.nWindows = prep.windows.length; return 'deferred'; }
+    const before = rec.calls || 0;
+    const results = [];
+    let prior = null;
+    try {
+      const todo = [...prep.windows];
+      while (todo.length) {
+        const win = todo.shift();
+        const built = await prep.build(win);
+        if (built.split) { todo.unshift(...built.split); continue; }
+        let parsed;
+        try {
+          parsed = await callWindow(rec, prep, win, built, prior, schema);
+        } catch (e) {
+          if (e instanceof GeminiError && e.kind === 'truncated') {
+            const halves = prep.split(win);
+            if (!halves) throw new GeminiError('Answer too long and the part cannot be split further', 'bad_request');
+            todo.unshift(...halves);
+            continue;
+          }
+          throw e;
+        }
+        const v = validateAnswer(parsed, { recipe, prep, win });
+        if (!prior && v.doc.readable) prior = v.doc;
+        results.push(v);
+      }
+    } finally {
+      limiter.release(Math.max(0, prep.windows.length - ((rec.calls || 0) - before)));
+    }
+    const merged = results.length === 1 ? results[0] : mergeResults(results);
+    const fileCtx = { fileId: rec.id, path: `${rec.path}/${rec.name}`, name: rec.name };
+    const applied = resolver.applyFile(merged, fileCtx);
+    await store.set(`res:${rec.id}`, {
+      id: rec.id, path: fileCtx.path, recipe: rec.recipe, calls: (rec.calls || 0) - before, windows: prep.windows.length,
+      partial: prep.partial, note: prep.note, doc: merged.doc, facts: merged.facts, records: merged.records, notes: merged.notes || [], flags: merged.flags,
+      rejected: merged.rejected.length, ts: new Date().toISOString(),
+    });
+    rec.status = 'done'; rec.docType = merged.doc.type; rec.doneAt = new Date().toISOString(); rec.error = null;
+    rec.partial = !!prep.partial; rec.note = prep.note; rec.applied = applied;
+    rec.title = clipText(merged.doc.title, 160); rec.docDate = merged.doc.date || null; rec.entity = merged.doc.entity || null;
+    rec.summary = clipText(merged.doc.summary, 450); rec.dropped = false;
+    rec.counts = { facts: merged.facts.length, records: merged.records.length, notes: (merged.notes || []).length, flags: merged.flags.length };
+    if (prep.partial) {
+      stats.partial.push(`${fileCtx.path}: ${prep.note}`);
+      resolver._inbox({ kind: 'partial_file', value: prep.note, reason: 'file too long to read fully in one pass', source: { fileId: rec.id, path: fileCtx.path, name: rec.name } });
+    }
+    return 'ok';
+  }
+
+  function fail(rec, e, permanent) {
+    rec.error = String(e.message || e).slice(0, 300);
+    rec.tries = (rec.tries || 0) + 1;
+    if (permanent || rec.tries >= cfg.maxTries) {
+      rec.status = 'failed'; rec.permanent = !!permanent;
+      stats.failed++; stats.failures.push(`${rec.path}/${rec.name}: ${rec.error}`);
+    }
+  }
+
+  async function worker() {
+    for (;;) {
+      if (stopReason) return;
+      if (now() > deadline) { stopReason = 'time budget for this run used up'; return; }
+      if (stats.started >= stats.filesLimit) return;
+      await limiter.refresh();
+      if (stats.started >= stats.filesLimit) return; // checked again after the wait: another worker may have taken the last slot
+      if (limiter.remaining() <= 0) {
+        // nothing more can start today; do not download the rest of the queue just to put it back
+        if (limiter.exhausted || limiter.used >= cfg.dailyCap) stopReason = stopReason || `today's call limit is used (${limiter.used} of ${cfg.dailyCap})`;
+        return;
+      }
+      const rec = take();
+      if (!rec) return;
+      if (rec.nWindows && rec.nWindows > limiter.remaining()) { stats.deferred++; continue; } // known to be too big for what is left today
+      stats.started++;
+      try {
+        const out = await processOne(rec);
+        if (out === 'deferred') { stats.deferred++; continue; }
+        successes++; consecutiveBad = 0; stats.done++;
+        log(`done  ${rec.recipe.padEnd(15)} ${rec.path}/${rec.name} (${rec.calls || 0} call${rec.calls === 1 ? '' : 's'})`);
+      } catch (e) {
+        if (e instanceof DailyCapReached) { stopReason = e.message; continue; }
+        if (e instanceof AppError) { fail(rec, e, true); log(`FAIL  ${rec.path}/${rec.name}: ${e.message}`); }
+        else if (e instanceof GeminiError) {
+          if (e.kind === 'auth') { fatal = e; stopReason = `Gemini rejected the key: ${e.message}`; continue; }
+          if (e.kind === 'bad_request' || e.kind === 'not_found') {
+            consecutiveBad++;
+            if (successes === 0 && consecutiveBad >= 3) { fatal = e; stopReason = `Gemini refuses our requests (${e.kind}): ${e.message}. Run "doctor".`; continue; }
+            fail(rec, e, true);
+          } else if (e.kind === 'blocked') fail(rec, e, true);
+          else fail(rec, e, false);
+          log(`FAIL  ${rec.path}/${rec.name}: [${e.kind}] ${e.message.slice(0, 160)}`);
+        } else { fail(rec, e, false); log(`FAIL  ${rec.path}/${rec.name}: ${e.message}`); }
+      }
+      touch(rec);
+      if (Object.keys(dirty).length >= 10) await flush();
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.max(1, ctx.concurrency || cfg.concurrency) }, () => worker()));
+  for (const r of queue) if (taken.has(r.id) && files[r.id].status === 'pending' && files[r.id].nWindows) touch(files[r.id]);
+  await flush();
+
+  const all = Object.values(files);
+  const count = (s) => all.filter((r) => r.status === s).length;
+  const pending = all.filter((r) => r.status === 'pending');
+  const bl = all.filter((r) => batchOf(r) === 'baseline');
+  const baselineInfo = {
+    total: bl.filter((r) => r.status !== 'gone' && r.status !== 'skipped').length,
+    done: bl.filter((r) => r.status === 'done').length,
+    pending: bl.filter((r) => r.status === 'pending').length,
+    failed: bl.filter((r) => r.status === 'failed').length,
+    skipped: bl.filter((r) => r.status === 'skipped').length,
+  };
+  const phase = baselineInfo.pending > 0 ? 'baseline' : 'steady';
+  const baseRec = await store.get('baseline');
+  if (baseRec && !baseRec.doneAt && baselineInfo.pending === 0 && baselineInfo.done > 0) await store.set('baseline', { ...baseRec, doneAt: new Date().toISOString() });
+  const pendingCalls = pending.reduce((a, r) => a + (r.nWindows || 1), 0);
+  const summary = {
+    ts: new Date().toISOString(), stopReason: stopReason || (stats.deferred ? 'rest of the queue waits for tomorrow\'s quota' : 'queue finished'),
+    callsThisRun: limiter.used - stats.callsBefore, callsToday: limiter.used, dailyCap: cfg.dailyCap,
+    done: stats.done, failed: stats.failed, deferred: stats.deferred, archivesOpened: stats.expanded,
+    totals: { done: count('done'), pending: pending.length, failed: count('failed'), skipped: count('skipped'), gone: count('gone') },
+    baseline: baselineInfo, phase, withdrawn: stats.dropped,
+    pendingByBatch: pending.reduce((m, r) => ((m[batchOf(r)] = (m[batchOf(r)] || 0) + 1), m), {}),
+    pendingCalls, daysLeft: Math.ceil(pendingCalls / Math.max(1, cfg.dailyCap)),
+    factsStored: Object.keys(resolver.facts).length, inbox: resolver.inbox.length, notesStored: Object.keys(resolver.notes).length,
+    recordsStored: Object.values(resolver.records).reduce((a, m) => a + Object.keys(m).length, 0),
+    partial: stats.partial, failures: stats.failures.slice(0, 50), nextQuotaReset: istString(nextPacificReset(now())),
+  };
+  await store.set('lastrun', summary);
+  if (fatal) throw Object.assign(new FatalError(stopReason), { summary });
+  return summary;
+}
+
+export async function retryFailed(store) {
+  const files = await store.hgetall('files');
+  const changed = {};
+  for (const r of Object.values(files)) if (r.status === 'failed' && !r.permanent) changed[r.id] = { ...r, status: 'pending', tries: 0, error: null };
+  await store.hset('files', changed);
+  return Object.keys(changed).length;
+}
+
+// Re-applies every saved result with the current rules, using no Gemini calls.
+export async function rebuild(store) {
+  const files = await store.hgetall('files');
+  const done = Object.values(files).filter((r) => r.status === 'done' && !(r.kind === 'zip' || r.kind === 'rar')).sort(cmp);
+  const resolver = new Resolver({});
+  let n = 0;
+  for (let i = 0; i < done.length; i += 100) {
+    const part = done.slice(i, i + 100);
+    const res = await store.mget(part.map((r) => `res:${r.id}`));
+    res.forEach((x, j) => {
+      if (!x) return;
+      resolver.applyFile({ doc: x.doc, facts: x.facts, records: x.records, notes: x.notes || [], flags: x.flags }, { fileId: x.id, path: x.path, name: part[j].name });
+      n++;
+    });
+  }
+  resolver.dirty.facts = resolver.dirty.inbox = true;
+  Object.keys(resolver.records).forEach((t) => resolver.dirty.records.add(t));
+  NOTE_SHARDS.forEach((c) => resolver.dirty.notes.add(c));
+  await saveResolver(store, resolver);
+  return { files: n, facts: Object.keys(resolver.facts).length, notes: Object.keys(resolver.notes).length, inbox: resolver.inbox.length };
+}

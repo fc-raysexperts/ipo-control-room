@@ -1,0 +1,281 @@
+// Turns each kind of file into something Gemini accepts, without changing the content:
+//   PDF and images go in as they are. Word, Excel, PowerPoint and RTF are read in code and sent as text.
+//   ZIP/RAR archives are opened and their files become files of their own.
+// The result is a list of "windows"; each window becomes exactly one Gemini call.
+import * as fflate from 'fflate';
+import mammoth from 'mammoth';
+import WordExtractor from 'word-extractor';
+import * as XLSX from '@e965/xlsx';
+import { createExtractorFromData } from 'node-unrar-js';
+import { pdfPageCount, slicePdf, pdfPageTexts } from './pdf.js';
+import { AppError } from './util.js';
+
+const IMAGE_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif' };
+const TEXT_EXT = new Set(['txt', 'csv', 'tsv', 'json', 'xml', 'html', 'htm', 'md', 'log']);
+
+export function extOf(name = '') {
+  const m = /\.([A-Za-z0-9]+)$/.exec(name);
+  return m ? m[1].toLowerCase() : '';
+}
+
+export function classify(name, mime = '') {
+  const ext = extOf(name);
+  if (mime === 'application/pdf' || ext === 'pdf') return 'pdf';
+  if (IMAGE_MIME[ext] || /^image\/(png|jpeg|webp|heic|heif)$/.test(mime)) return 'image';
+  if (/^image\//.test(mime)) return 'unsupported';
+  if (ext === 'docx' || mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'docx';
+  if (ext === 'doc' || mime === 'application/msword') return 'doc';
+  if (['xls', 'xlsx', 'xlsm'].includes(ext) || mime === 'application/vnd.ms-excel' ||
+      mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') return 'excel';
+  if (ext === 'pptx' || mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') return 'pptx';
+  if (ext === 'rtf' || /rtf$/.test(mime)) return 'rtf';
+  if (TEXT_EXT.has(ext) || /^text\//.test(mime)) return 'text';
+  if (ext === 'zip' || mime === 'application/zip' || mime === 'application/x-zip-compressed') return 'zip';
+  if (ext === 'rar' || mime === 'application/x-rar' || mime === 'application/vnd.rar' || mime === 'application/x-rar-compressed') return 'rar';
+  if (/^(video|audio)\//.test(mime)) return 'media';
+  return 'unsupported';
+}
+
+export function imageMime(name, mime) {
+  return IMAGE_MIME[extOf(name)] || mime;
+}
+
+// ---------- text extraction ----------
+function decodeEntities(s) {
+  return s.replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&#(\d+);/g, (m, n) => String.fromCodePoint(+n)).replace(/&amp;/g, '&');
+}
+export function htmlToText(html) {
+  // Tables first: one line per row, cells joined with " | " (mammoth wraps cell text in <p>).
+  const withRows = html.replace(/<tr[^>]*>([\s\S]*?)<\/tr>/gi, (m, row) => {
+    const cells = [...row.matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)]
+      .map((c) => c[1].replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+    return cells.join(' | ') + '\n';
+  });
+  return decodeEntities(
+    withRows.replace(/<\/(p|h[1-6]|li|div)>/gi, '\n').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ''))
+    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+export function rtfToText(rtf) {
+  let s = rtf.replace(/\{\\\*[^{}]*\}/g, ' ');
+  for (let i = 0; i < 5; i++) s = s.replace(/\{\\(fonttbl|colortbl|stylesheet|info|pict)[^{}]*(\{[^{}]*\}[^{}]*)*\}/g, ' ');
+  s = s.replace(/\\par[d]?/g, '\n').replace(/\\(tab)\b/g, '\t').replace(/\\line\b/g, '\n')
+    .replace(/\\'([0-9a-fA-F]{2})/g, (m, h) => Buffer.from(h, 'hex').toString('latin1'))
+    .replace(/\\u(-?\d+)\??/g, (m, n) => String.fromCharCode(n < 0 ? +n + 65536 : +n))
+    .replace(/\\[a-zA-Z]+-?\d* ?/g, '').replace(/[{}]/g, '').replace(/\\([\\{}])/g, '$1');
+  return s.replace(/[ \t]+\n/g, '\n').replace(/\n +/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function pptxToText(buf) {
+  const files = fflate.unzipSync(new Uint8Array(buf), {
+    filter: (f) => /^ppt\/(slides\/slide|notesSlides\/notesSlide)\d+\.xml$/.test(f.name),
+  });
+  const names = Object.keys(files).sort((a, b) => {
+    const na = +/(\d+)\.xml$/.exec(a)[1], nb = +/(\d+)\.xml$/.exec(b)[1];
+    const ta = a.includes('notes') ? 1 : 0, tb = b.includes('notes') ? 1 : 0;
+    return ta - tb || na - nb;
+  });
+  const parts = [];
+  for (const n of names) {
+    const xml = Buffer.from(files[n]).toString('utf8');
+    let out = '';
+    for (const m of xml.matchAll(/<a:t[^>]*>([^<]*)<\/a:t>|<\/a:p>/g)) out += m[1] !== undefined ? decodeEntities(m[1]) : '\n';
+    parts.push(`=== ${n.includes('notes') ? 'NOTES' : 'SLIDE'} ${/(\d+)\.xml$/.exec(n)[1]} ===\n${out.trim()}`);
+  }
+  return parts.join('\n\n');
+}
+
+function excelToText(buf, cfg) {
+  const wb = XLSX.read(buf, { type: 'buffer', cellDates: true });
+  const out = [];
+  let truncated = false;
+  wb.SheetNames.forEach((sn, i) => {
+    const ws = wb.Sheets[sn];
+    if (!ws || !ws['!ref']) return;
+    const hidden = wb.Workbook && wb.Workbook.Sheets && wb.Workbook.Sheets[i] && wb.Workbook.Sheets[i].Hidden ? ' (hidden sheet)' : '';
+    const lines = XLSX.utils.sheet_to_csv(ws, { blankrows: false }).split('\n').filter((l) => l.replace(/,/g, '').trim() !== '');
+    if (!lines.length) return;
+    let shown = lines;
+    if (lines.length > cfg.maxRowsPerSheet) {
+      truncated = true;
+      shown = lines.slice(0, cfg.maxRowsPerSheet);
+      shown.push(`[... ${lines.length - cfg.maxRowsPerSheet} more rows not shown]`);
+    }
+    out.push(`=== SHEET "${sn}"${hidden} (${lines.length} rows) ===\n${shown.join('\n')}`);
+  });
+  return { text: out.join('\n\n'), partial: truncated };
+}
+
+export async function extractText(kind, buf, cfg) {
+  switch (kind) {
+    case 'text': {
+      const s = buf.toString('utf8');
+      return { text: s.includes('�') ? buf.toString('latin1') : s };
+    }
+    case 'docx': {
+      const r = await mammoth.convertToHtml({ buffer: buf }, { convertImage: mammoth.images.imgElement(() => ({ src: '' })) });
+      return { text: htmlToText(r.value) };
+    }
+    case 'doc': {
+      const d = await new WordExtractor().extract(buf);
+      return { text: [d.getBody(), d.getFootnotes && d.getFootnotes()].filter(Boolean).join('\n\n').trim() };
+    }
+    case 'excel': return excelToText(buf, cfg);
+    case 'pptx': return { text: pptxToText(buf) };
+    case 'rtf': return { text: rtfToText(buf.toString('latin1')) };
+    default: throw new AppError(`No text reader for ${kind}`, 'UNSUPPORTED');
+  }
+}
+
+// ---------- windows ----------
+export function planPdfWindows(pages, cfg) {
+  if (pages <= cfg.wholeFileMaxPages) return [{ from: 1, to: pages }];
+  const out = [];
+  let s = 1;
+  for (;;) {
+    const to = Math.min(pages, s + cfg.windowPages - 1);
+    out.push({ from: s, to });
+    if (to >= pages) break;
+    s = to - cfg.overlapPages + 1;
+  }
+  return out;
+}
+
+export function splitText(text, size, overlap) {
+  if (text.length <= size) return [text];
+  const out = [];
+  let start = 0;
+  while (start < text.length) {
+    let end = Math.min(text.length, start + size);
+    if (end < text.length) {
+      const nl = text.lastIndexOf('\n', end);
+      if (nl > start + size * 0.7) end = nl;
+    }
+    out.push(text.slice(start, end));
+    if (end >= text.length) break;
+    start = Math.max(end - overlap, start + 1);
+  }
+  return out;
+}
+
+const PDF_TOKENS_PER_PAGE = 258;
+const PROMPT_TOKENS = 2500; // rules + recipe + schema, rough
+
+async function preparePdf(buf, cfg) {
+  const pages = await pdfPageCount(buf);
+  let pageTexts = null;
+  try { pageTexts = await pdfPageTexts(buf); } catch { /* quotes will be marked unverifiable */ }
+  const chars = pageTexts ? pageTexts.join('').replace(/\s/g, '').length : 0;
+  const textLayer = !!pageTexts && chars >= pages * 40;
+  let wins = planPdfWindows(pages, cfg);
+  let partial = false, note = null;
+  if (wins.length > cfg.maxWindows) {
+    wins = wins.slice(0, cfg.maxWindows);
+    partial = true;
+    note = `Only pages 1-${wins[wins.length - 1].to} of ${pages} were read (limit of ${cfg.maxWindows} windows per file).`;
+  }
+  const mk = (f, t) => ({ id: `${f}-${t}`, from: f, to: t, label: `pages ${f}-${t} of ${pages}`, tokens: (t - f + 1) * PDF_TOKENS_PER_PAGE + PROMPT_TOKENS });
+  const windows = wins.map((w, i) => ({ ...mk(w.from, w.to), index: i }));
+  const whole = windows.length === 1 && windows[0].from === 1 && windows[0].to === pages;
+  const split = (win) => {
+    const n = win.to - win.from + 1;
+    if (n <= 1) return null;
+    const mid = win.from + Math.floor(n / 2) - 1;
+    return [mk(win.from, mid), mk(mid + 1, win.to)];
+  };
+  return {
+    mode: 'pdf', pages, pageTexts, textLayer, windows, partial, note, split,
+    async build(win) {
+      const data = whole && win.from === 1 && win.to === pages ? buf : await slicePdf(buf, win.from, win.to);
+      if (data.length > cfg.inlineMaxBytes) {
+        const halves = split(win);
+        if (!halves) throw new AppError('A single page is larger than the inline limit', 'TOO_LARGE');
+        return { split: halves };
+      }
+      return { parts: [{ type: 'document', mime: 'application/pdf', data }] };
+    },
+  };
+}
+
+async function prepareImage(buf, name, cfg) {
+  if (buf.length > cfg.inlineMaxBytes) throw new AppError('Image is larger than the inline limit', 'TOO_LARGE');
+  const mime = imageMime(name, 'image/jpeg');
+  return {
+    mode: 'image', pages: 1, pageTexts: null, textLayer: false, partial: false, note: null, split: () => null,
+    windows: [{ id: '1-1', from: 1, to: 1, label: 'image', tokens: 2000 + PROMPT_TOKENS, index: 0 }],
+    async build() { return { parts: [{ type: 'image', mime, data: buf }] }; },
+  };
+}
+
+function prepareTextMode(text, partial, cfg) {
+  const chunks = splitText(text, cfg.textWindowChars, cfg.textOverlapChars);
+  let note = null, p = !!partial;
+  let use = chunks;
+  if (chunks.length > cfg.maxWindows) {
+    use = chunks.slice(0, cfg.maxWindows);
+    p = true;
+    note = `Only the first ${cfg.maxWindows} of ${chunks.length} text parts were read.`;
+  }
+  const windows = use.map((c, i) => ({
+    id: `p${i + 1}`, from: i + 1, to: i + 1, label: use.length > 1 ? `text part ${i + 1} of ${chunks.length}` : 'text',
+    tokens: Math.ceil(c.length / 3.5) + PROMPT_TOKENS, index: i, text: c,
+  }));
+  return {
+    mode: 'text', pages: null, pageTexts: null, textLayer: true, fullText: text, partial: p, note, windows,
+    split(win) {
+      const t = win.text;
+      if (t.length < 4000) return null;
+      let mid = t.lastIndexOf('\n', Math.floor(t.length / 2));
+      if (mid < t.length * 0.3) mid = Math.floor(t.length / 2);
+      const mk = (txt, n) => ({ id: `${win.id}.${n}`, from: win.from, to: win.to, label: `${win.label} (half ${n})`, tokens: Math.ceil(txt.length / 3.5) + PROMPT_TOKENS, text: txt });
+      return [mk(t.slice(0, mid), 1), mk(t.slice(Math.max(0, mid - cfg.textOverlapChars)), 2)];
+    },
+    async build(win) { return { parts: [{ type: 'text', text: `<<<FILE TEXT BEGINS>>>\n${win.text}\n<<<FILE TEXT ENDS>>>` }] }; },
+  };
+}
+
+export async function prepare({ kind, buf, name }, cfg) {
+  if (kind === 'pdf') return preparePdf(buf, cfg);
+  if (kind === 'image') return prepareImage(buf, name, cfg);
+  const { text, partial } = await extractText(kind, buf, cfg);
+  if (!text || text.replace(/\s/g, '').length < 3) throw new AppError('The file has no readable text', 'EMPTY');
+  return prepareTextMode(text, partial, cfg);
+}
+
+// ---------- archives ----------
+const JUNK = /(^|\/)(__MACOSX|\.DS_Store|Thumbs\.db|desktop\.ini)(\/|$)/i;
+
+export async function expandArchive(kind, buf, cfg) {
+  const out = [];
+  if (kind === 'zip') {
+    let total = 0, count = 0;
+    const files = fflate.unzipSync(new Uint8Array(buf), {
+      filter(f) {
+        if (f.name.endsWith('/') || JUNK.test(f.name)) return false;
+        if (++count > cfg.archiveMaxEntries) return false;
+        total += f.originalSize;
+        return total <= 1.5 * 1024 * 1024 * 1024 && f.originalSize <= 200 * 1024 * 1024;
+      },
+    });
+    for (const [p, data] of Object.entries(files)) out.push({ path: p, data: Buffer.from(data) });
+  } else if (kind === 'rar') {
+    try {
+      const extractor = await createExtractorFromData({ data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) });
+      const headers = [...extractor.getFileList().fileHeaders].filter((h) => !h.flags.directory && !JUNK.test(h.name));
+      if (headers.some((h) => h.flags.encrypted)) throw new AppError('RAR is password-protected', 'ENCRYPTED');
+      const names = headers.slice(0, cfg.archiveMaxEntries).map((h) => h.name);
+      const ex = extractor.extract({ files: names });
+      for (const f of ex.files) {
+        const data = f.extraction || f.data;
+        if (data) out.push({ path: f.fileHeader.name.replace(/\\/g, '/'), data: Buffer.from(data) });
+      }
+    } catch (e) {
+      if (e instanceof AppError) throw e;
+      throw new AppError(`RAR could not be opened (${e.message}); it may be damaged or password-protected`, 'ARCHIVE');
+    }
+  } else {
+    throw new AppError(`Cannot open ${kind}`, 'UNSUPPORTED');
+  }
+  return out;
+}

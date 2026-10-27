@@ -1,0 +1,157 @@
+# Data room reader (pipeline)
+
+This folder reads every file of the IPO data room in Google Drive, one file per Gemini call, and fills the database. It runs by itself every day on GitHub, inside the free limits. After the one-time setup below nobody needs to start anything.
+
+It never touches the website. The website (Vercel) ignores this folder (`.vercelignore`).
+
+## What happens each day
+
+| When (IST) | What |
+|---|---|
+| 13:47 | GitHub starts the job. It lists the Drive folder (no Gemini), queues new or changed files, then sends files to Gemini one at a time, at most 10 calls a minute, until 450 calls are used. |
+| 01:47 (next night) | A top-up run uses whatever is left of the same quota day (usually nothing). |
+
+Google's free quota day ends at midnight Pacific time (12:30 IST in summer, 13:30 IST in winter). The first run is scheduled after that, so every day starts with a fresh allowance.
+
+About 2,000 files need roughly 2,000 to 2,400 calls (a few long PDFs take several calls each), so the first full read takes **about 5 days**. After that a normal day only reads files that are new or changed, and finishes in minutes.
+
+## Order of work
+
+1. **First pass.** The first time the Drive folder is listed, every file found at that moment is stamped as the *first pass* and the size of that list is remembered. The job works through the whole first pass, folder priority first (financials, debt, corporate records, litigation ... bulky supporting papers last), over as many days as it takes.
+2. **Edited files.** A file that was already analysed and is then edited in Drive goes to the *edited later* round. It is read again only after the first pass is finished. When it is read again, everything it said before is withdrawn first, so no old figure or note of that file survives.
+3. **Added files.** Files that appear in Drive after the first listing form the *added later* round, handled after the edited ones.
+4. **Removed files.** A file that disappears from Drive is marked *No longer in Drive* and everything it contributed is withdrawn (a figure it supported is taken over by the next best source, or disappears). If it comes back, it is read again.
+
+No decision is needed from you for any of this. The run summary says which round is being worked on and how many first-pass files are done.
+
+## The file register
+
+After every run the job writes `file-register.csv`: one row per file in the Drive folder (including files inside ZIP/RAR archives), in the exact order of work, with
+
+* **Status** in plain words: *Waiting*, *Analysis done*, *Failed*, *Skipped*, *No longer in Drive* (and *Waiting (edited since last analysis)*);
+* **Planned day (estimate)** for waiting files, **Analysed on (IST)** for finished ones;
+* round, folder path, file name, type, size, how it was read, Gemini calls, document type, company named, document date, how many figures / register entries / notes were found, a short summary, and any error.
+
+Where to find it: *Actions > Data room ingest >* the latest run *> Artifacts > file-register*. Open it in Excel. It is kept for 30 days per run, so each day's run shows how far the reading had got that day. The run summary also lists how many files were analysed on each day.
+
+## Starting a day by hand (only a safety net)
+
+Nothing needs this; the 13:47 IST run starts by itself. If you want to start a day yourself, for example because a run was missed: *Actions > Data room ingest > Run workflow*, command `run`, leave the two boxes empty, press the green button. It uses the same day counter as the scheduled runs, so a manual run plus a scheduled run can never use more than 450 calls in one Google quota day. Optional boxes: *limit* (stop after this many files) and *only* (only files whose folder path or name contains this text).
+
+## One-time setup (about 30 minutes)
+
+1. **GitHub repository.** Use the private repository that holds the dashboard (Vercel deploys from it). If the dashboard is not on GitHub yet, create a private repository and upload the whole project folder. Keep it private: GitHub switches off scheduled jobs of public repositories that have had no activity for 60 days.
+2. **Gemini key, free only.** Open Google AI Studio, choose *Get API key*, then *Create API key in new project*. Do not link a billing account to that project, then nobody can be charged. In AI Studio the project should show "Free tier".
+3. **Upstash database (free).** On upstash.com create a Redis database (any region, *Eviction* off). On its page copy the *REST URL* and the *REST Token*.
+4. **Google Drive access with your own account.** In Google Cloud Console create an OAuth client (type *Web application*, redirect URI `https://developers.google.com/oauthplayground`). In the OAuth Playground tick *Use your own OAuth credentials*, authorise the scope `https://www.googleapis.com/auth/drive.readonly` with your own Google account, and exchange the code. Copy the *Refresh token*. (Read-only: the job can never change or delete a file.)
+5. **Add the secrets.** In the repository: *Settings > Secrets and variables > Actions > New repository secret*. Add these six:
+
+   | Secret | Value |
+   |---|---|
+   | `GEMINI_API_KEY` | key from step 2 |
+   | `GOOGLE_CLIENT_ID` | OAuth client id from step 4 |
+   | `GOOGLE_CLIENT_SECRET` | OAuth client secret from step 4 |
+   | `GOOGLE_REFRESH_TOKEN` | refresh token from step 4 |
+   | `UPSTASH_REDIS_REST_URL` | from step 3 |
+   | `UPSTASH_REDIS_REST_TOKEN` | from step 3 |
+
+6. **Check everything.** *Actions > Data room ingest > Run workflow*, choose `doctor`. It checks the database, the Drive folder and Gemini (it uses at most 5 Gemini calls) and prints OK or FAIL for each. If it says Gemini works only with another setting, add the variables it lists under *Settings > Secrets and variables > Actions > Variables*, then run `doctor` again.
+7. **Start.** Run the workflow once with `run` (or just wait for 13:47 IST). From now on it repeats by itself.
+
+If the dashboard repository is not the one where you put this folder, the files `.github/workflows/ingest.yml`, `.vercelignore` and `pipeline/` must all be in the same repository, on its default branch.
+
+## Reading the result
+
+* **Each run** shows a summary on its Actions page: calls used today, files done, waiting, failed, skipped, how many days are left, which files were only read in part, and which failed.
+* **Commands** (Actions > Run workflow): `run` (normal), `doctor` (check connections), `status` (where things stand, no Gemini), `discover` (list Drive only), `retry` (put non-permanent failures back), `rebuild` (re-apply saved results with the current rules, no Gemini), `manifest` (only rewrite the file register).
+* **Database** (Upstash keys, all start with `rpel:`):
+
+  | Key | Content |
+  |---|---|
+  | `files` | one entry per file: path, type, round (first pass / edited later / added later), status (pending, done, failed, skipped, gone), calls used, summary, company, counts, error |
+  | `facts` | every accepted number with its company, period, source file, page, exact quote, the other files that state the same number, and earlier values it replaced |
+  | `notes:0` ... `notes:f` | the written content of the files (terms, conditions, obligations, claims, risks ...), 16 keys; each note has a topic, its text, the exact quote, the page, whether the quote was verified, and every file that says it |
+  | `baseline` | size of the first pass and when it finished |
+  | `rec:<type>` | table-like items: loans, charges, guarantees, litigation, tax matters, approvals, properties, insurance, contracts, people (one key per type) |
+  | `inbox` | things that need your decision: unverified numbers, equal-rank conflicts, red flags and deadlines, unreadable or partly read files |
+  | `res:<fileId>` | the full validated answer for one file: summary, figures, register entries, notes, flags (nothing else is stored from Gemini) |
+  | `lastrun` | the last summary |
+  | `quota:<date>` | calls used on that Pacific date |
+
+## How each kind of file is read
+
+Gemini accepts PDFs, images, plain text and CSV directly. It refuses Word, Excel, PowerPoint and archives, so the code opens those and reads them itself, without changing their content.
+
+| Kind | What happens |
+|---|---|
+| PDF | Sent whole up to 150 pages (one call). Longer files go in windows of 100 pages that overlap by 5 pages (several calls, one per window). A file is read in at most 12 windows (about 1,000 pages); beyond that it is marked *partial* and listed for you. Scanned PDFs are sent as they are; their numbers cannot be checked against a text layer, so they wait in the inbox as unverified. |
+| Images (png, jpg, webp, heic) | Sent as they are, same note as scanned PDFs. |
+| Word (.docx, .doc) | Text and tables are read in code (table cells joined with ` | `) and sent as text. |
+| Excel (.xlsx, .xls) | Every sheet becomes CSV text (hidden sheets are marked). A sheet is cut at 5,000 rows and flagged. |
+| PowerPoint (.pptx) | Slide and note text. (Old .ppt is skipped with a reason.) |
+| RTF, txt, csv, html, json | Read as text. |
+| ZIP and RAR | Opened; each file inside becomes a file of its own, with its inner path, up to 3 levels deep and 500 entries. The archive itself costs no Gemini call. A password-protected RAR or a damaged archive is reported as failed with the reason. |
+| Google Docs / Slides / Sheets | Exported (PDF / PDF / xlsx) and read as above. |
+| Video, audio, other types | Skipped, with the reason shown in `files`. |
+
+Every call carries the file's Drive path and name, and a short list of the numbers, register items and kinds of written content that matter for that part of the data room (chosen from the folder name, see `lib/routes.js` and `lib/recipes.js`). Gemini may only answer with those ids, must name the company each number belongs to, and must quote the words it relied on. The exact wording of the instructions is in `lib/prompt.js`.
+
+What comes back for every file: a *document card* (type, title, date, parties, company, period covered, a 2-4 sentence summary), *figures* (numbers with unit, period, company, page and quote), *register entries* (loans, charges, guarantees, cases, approvals, properties ...), *notes* (up to 12 self-contained statements of what the document says, each with a topic, page and quote) and *flags* (deadlines, red flags, contradictions).
+
+## What is accepted into the database
+
+Nothing comes from Gemini unchecked:
+
+* the quote must be found on the stated page of the file's own text (a trigram match of at least 80%) and must contain the number;
+* amounts are converted to rupees crore by the code, never by Gemini; the unit must fit the metric;
+* dates and periods are normalised, impossible values are refused, and simple arithmetic is cross-checked (PAT = PBT − tax; net worth = share capital + reserves);
+* PAN, Aadhaar, e-mail, phone and address details are removed before anything is stored;
+* a number that fails any check is **not applied**; it waits in the inbox;
+* a number is tied to the **company** it belongs to (RPEL, Rays O&M Experts, RPE Energy Reserve ... are different companies and never share a figure);
+* **notes are text for people to read.** Their quote is checked against the page; a note whose quote cannot be found (or that comes from a scanned image) is stored but marked *unverified*. No number inside a note is ever copied into a figure.
+
+Source order for a number stated more than once: 1 Zoho Books, 2 audited accounts, 3 other official papers, 4 other live site or database, 5 earlier-provided papers. The highest source is shown once; the others are kept quietly as "also stated in". Two sources of the same rank that disagree go to the inbox and change nothing, with one exception: if both are **audited accounts** for the same company, period and scope and the later-dated one gives a different number, the later one is taken as the restated figure and the earlier number is kept in the figure's history. The rank comes from what the document *is* (as read by Gemini), not from the folder it sits in; the folder only chooses which questions are asked and in which order files are read. (Zoho Books itself is added by its own daily job, not by this folder.)
+
+## Staying inside the free limits
+
+| Limit (Gemini 3.5 Flash-Lite, free) | Google allows | We use |
+|---|---|---|
+| Calls per minute | 15 | 10 at most, spaced 6 seconds apart |
+| Tokens per minute | 250,000 | 200,000 at most (counted over any 60 seconds) |
+| Calls per day | 500 | 450 at most |
+
+* The day count is kept in the database, so two runs on the same day can never add up to more than 450. The count follows Google's Pacific-time day.
+* A file that needs several calls is started only if all of them fit in what is left today; otherwise a smaller file goes first and the big one waits for tomorrow.
+* If Google itself says the day's quota is used, the run stops cleanly and the file stays queued.
+* Failed calls may also count against Google's quota, so the cap leaves 50 calls of headroom.
+* GitHub Actions: a private repository has 2,000 free minutes a month. A full day of calls takes about 45 to 90 minutes (10 calls a minute is the pace limit), so the first five days use roughly 250 to 450 minutes; later days take a few minutes.
+* Upstash free tier: 500,000 commands a month. The first full read uses roughly 10,000 to 15,000 (about 4 per file plus 1 per call).
+* Free-tier Gemini requests may be used by Google to improve its products; this was accepted for this data room.
+
+## Changing things
+
+| I want to... | Change |
+|---|---|
+| leave a folder out | GitHub variable `SKIP_PATHS` = a regular expression, several separated by `|||` (empty = send everything) |
+| send a folder to a different question list | `lib/routes.js` (first matching line wins) |
+| ask for a new number or item | add an id to `METRICS` or `RECORD_TYPES` in `lib/recipes.js` and to the recipe that should use it, then `retry`/re-read only those files by changing them or clearing their status |
+| use another model or the older endpoint | variables `GEMINI_MODEL`, `GEMINI_API_STYLE` (`interactions` or `generateContent`), `GEMINI_THINKING` (`low`, `medium`, `high` or `off`) |
+| slow down | `GEMINI_RPM_TARGET`, `GEMINI_DAILY_CAP` |
+| re-apply the saved answers with new rules (no Gemini) | run `rebuild` |
+
+## When something goes wrong
+
+| Message | Meaning and fix |
+|---|---|
+| `Google sign-in failed ... invalid_grant` | The Drive refresh token expired or was revoked (tokens of apps left in *Testing* mode expire after 7 days). Make the OAuth app *Internal* or *In production*, create a new refresh token in the OAuth Playground, replace the secret. |
+| `Gemini rejected the key` | Key wrong or removed. Create a new key (step 2) and replace the secret. |
+| `Gemini refuses our requests (bad_request)... Run "doctor"` | Google changed or rejected a setting. Run `doctor`; it tries the alternatives and says which variable to set. |
+| `today's call limit is used` | Normal. The rest continues tomorrow. |
+| `Upstash ... failed` | Wrong URL or token, or the free database was deleted for inactivity. |
+| A file under "failed" | The reason is in `files` and in the run summary (encrypted PDF, damaged archive, no readable text, blocked by Gemini). Fix or replace the file in Drive; a changed file is picked up automatically. |
+| A file under "partial" | Longer than 12 windows. Decide whether the rest matters; the inbox lists it. |
+| Nothing runs at all | GitHub disables schedules on public repositories after 60 days of no activity; in a private repository open *Actions* and check the workflow is enabled. |
+
+## Tests
+
+`npm ci` then `npm test` inside this folder runs the checks against pretend Drive, Gemini and Upstash servers (no keys needed): file readers, windows, the checker, company-aware figures, notes, source order, edits and removals, order of work, the file register, limits, day rollover, failure handling and the command line.

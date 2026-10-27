@@ -1,0 +1,299 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { loadConfig } from '../lib/config.js';
+import { prepare } from '../lib/convert.js';
+import { RECIPES, buildSchema } from '../lib/recipes.js';
+import { validateAnswer, mergeResults, normDate, normPeriod, scrub, quoteFound, norm, valueInQuote } from '../lib/validate.js';
+import { makePdf } from './helpers.js';
+
+const cfg = loadConfig({});
+const fin = RECIPES.financials;
+const baseDoc = { type: 'audited_financials', matches_expected: true, title: 'Audited FS', date: '2026-03-31', parties: ['RPEL'], entity: 'Rays Power Experts Limited', period_covered: 'FY2025-26', summary: 'Audited standalone financial statements of RPEL for FY2025-26.', readable: true, note: null };
+const fact = (o) => ({ metric: 'revenue_from_operations', scope: 'standalone', period: 'FY2025-26', value: 120.5, unit: 'INR_crore', page: 1, quote: 'Revenue from operations Rs 120.50 crore', confidence: 'high', ...o });
+
+async function pdfPrep(pageLines) {
+  const buf = await makePdf(pageLines);
+  return prepare({ kind: 'pdf', buf, name: 'a.pdf' }, cfg);
+}
+
+test('dates and periods are normalised to one format', () => {
+  assert.equal(normDate('26 Oct 2026'), '2026-10-26');
+  assert.equal(normDate('26th October, 2026'), '2026-10-26');
+  assert.equal(normDate('October 5, 2025'), '2025-10-05');
+  assert.equal(normDate('05/10/2025'), '2025-10-05');
+  assert.equal(normDate('2025-13-01'), null);
+  assert.equal(normDate('31 Foo 2025'), null);
+  assert.equal(normDate('1850-01-01'), null);
+  assert.equal(normPeriod('FY 2025-26'), 'FY2025-26');
+  assert.equal(normPeriod('2025-26'), 'FY2025-26');
+  assert.equal(normPeriod('FY26'), 'FY2025-26');
+  assert.equal(normPeriod('FY2025-27'), null);
+  assert.equal(normPeriod('31 March 2026'), '2026-03-31');
+  assert.equal(normPeriod('last year'), null);
+});
+
+test('quote matching ignores case, punctuation and small slips, but not invented text', () => {
+  const page = norm('Revenue from operations  Rs. 120.50 crore  for the year ended 31st March 2026. Net worth is Rs 40 crore.');
+  assert.ok(quoteFound(page, 'REVENUE FROM OPERATIONS Rs 120.50 crore'));
+  assert.ok(quoteFound(page, 'Revenue from operations Rs 120.50 crore for the year ended 31 March 2026 approx'));
+  assert.ok(!quoteFound(page, 'Revenue from operations Rs 999.00 crore for the year'));
+  assert.ok(!quoteFound(page, 'short'));
+  assert.ok(valueInQuote(120.5, 'Rs 120.50 crore'));
+  assert.ok(valueInQuote(1205000, 'Rs 12,05,000/-')); // Indian digit grouping is understood
+  assert.ok(valueInQuote(12.05, 'Revenue 12.05'));
+  assert.ok(!valueInQuote(99, 'Revenue 12.05'));
+});
+
+test('personal identifiers are scrubbed', () => {
+  assert.equal(scrub('PAN ABCDE1234F, Aadhaar 1234 5678 9012, mail a.b@x.co.in'), 'PAN [removed], Aadhaar [removed], mail [removed]');
+});
+
+test('a correct fact is verified against the PDF text layer, converted to Rs crore, and gets its key', async () => {
+  const prep = await pdfPrep([['Statement of Profit and Loss'], ['Revenue from operations Rs 120.50 crore for FY 2025-26', 'Profit after tax Rs 47.58 crore']]);
+  const r = validateAnswer({ doc: baseDoc, flags: [], records: [], facts: [fact({ page: 2 })] }, { recipe: fin, prep, win: prep.windows[0] });
+  assert.equal(r.facts.length, 1);
+  const f = r.facts[0];
+  assert.equal(f.status, 'verified');
+  assert.equal(f.page, 2);
+  assert.equal(f.key, 'revenue_from_operations|FY2025-26|rpel|standalone');
+  assert.equal(f.entity, 'RPEL');
+  assert.equal(f.value, 120.5);
+  assert.equal(r.doc.type, 'audited_financials');
+});
+
+test('Gemini quoting the wrong page number is still found on the right page', async () => {
+  const prep = await pdfPrep([['cover page of the audited financial statements of the company for the year'], ['Revenue from operations Rs 120.50 crore for FY 2025-26']]);
+  const r = validateAnswer({ doc: baseDoc, flags: [], records: [], facts: [fact({ page: 1 })] }, { recipe: fin, prep, win: prep.windows[0] });
+  assert.equal(r.facts[0].status, 'verified');
+  assert.equal(r.facts[0].page, 2);
+});
+
+test('lakh, thousand and million amounts are converted by code', async () => {
+  const prep = await pdfPrep([['Revenue Rs 1,20,50,000 total and Rs 45,00 thousand and 12.5 million items listed here']]);
+  const mk = (value, unit, quote, metric = 'revenue_from_operations') => fact({ metric, value, unit, quote, page: 1 });
+  const r = validateAnswer({
+    doc: baseDoc, flags: [], records: [],
+    facts: [
+      mk(12050000, 'INR', 'Revenue Rs 1,20,50,000 total', 'revenue_from_operations'),
+      mk(4500, 'INR_thousand', 'Rs 45,00 thousand', 'other_income'),
+      mk(12.5, 'INR_million', '12.5 million items listed', 'total_income'),
+      mk(1250, 'INR_lakh', 'Revenue Rs 1,20,50,000 total', 'ebitda'),
+    ],
+  }, { recipe: fin, prep, win: prep.windows[0] });
+  const by = Object.fromEntries(r.facts.map((f) => [f.metric, f]));
+  assert.equal(by.revenue_from_operations.value, 1.205);
+  assert.equal(by.other_income.value, 0.45);
+  assert.equal(by.total_income.value, 1.25);
+  assert.equal(by.ebitda.value, 12.5);
+  assert.equal(by.ebitda.status, 'unverified'); // 1250 is not in that quote
+  assert.equal(by.ebitda.reason, 'value_not_in_quote');
+  assert.ok(r.facts.every((f) => f.unit === 'INR_crore'));
+});
+
+test('invented quotes, wrong units, unknown ids, bad periods and impossible numbers never become facts', async () => {
+  const prep = await pdfPrep([['Revenue from operations Rs 120.50 crore for FY 2025-26']]);
+  const r = validateAnswer({
+    doc: baseDoc, flags: [], records: [],
+    facts: [
+      fact({ quote: 'Revenue from operations Rs 777.00 crore for FY 2025-26 in total', value: 777 }),   // quote not in doc
+      fact({ metric: 'made_up_metric' }),
+      fact({ metric: 'sanctioned_limit' }),                         // not allowed in this recipe
+      fact({ unit: 'percent' }),                                   // money with percent
+      fact({ period: 'recently' }),
+      fact({ metric: 'employee_count', unit: 'count', value: 12.5 }), // not whole
+      fact({ metric: 'eps_basic', unit: 'INR_crore', value: 5 }),
+      fact({ value: NaN }),
+      fact({ value: 5e9, unit: 'INR_crore' }),
+    ],
+  }, { recipe: fin, prep, win: prep.windows[0] });
+  const verified = r.facts.filter((f) => f.status === 'verified');
+  assert.equal(verified.length, 0);
+  const why = r.rejected.map((x) => x.why);
+  assert.ok(why.includes('metric_not_allowed') && why.includes('unit_mismatch') && why.includes('bad_period') && why.includes('implausible'));
+  assert.equal(r.facts.length, 1);               // only the invented-quote one survives, as unverified
+  assert.equal(r.facts[0].status, 'unverified');
+  assert.equal(r.facts[0].reason, 'quote_not_found');
+});
+
+test('facts that need a scope are rejected without one', async () => {
+  const prep = await pdfPrep([['Share holding of Rays Holdings is 51 percent as on 31 March 2026 shares']]);
+  const rec = RECIPES.corporate;
+  const f = { metric: 'holding_percent', scope: null, period: '2026-03-31', value: 51, unit: 'percent', page: 1, quote: 'Share holding of Rays Holdings is 51 percent', confidence: 'high' };
+  const r = validateAnswer({ doc: baseDoc, flags: [], records: [], facts: [f, { ...f, scope: 'Rays Holdings' }] }, { recipe: rec, prep, win: prep.windows[0] });
+  assert.equal(r.facts.length, 1);
+  assert.equal(r.facts[0].scope, 'rays holdings');
+  assert.ok(r.rejected.some((x) => x.why === 'scope_required'));
+});
+
+test('arithmetic cross-check: PAT must equal PBT minus tax', async () => {
+  const prep = await pdfPrep([['Profit before tax 60.00 crore. Tax expense 12.00 crore. Profit after tax 47.58 crore for FY 2025-26 standalone']]);
+  const q = (v, w) => `${w} ${v.toFixed(2)} crore`;
+  const mk = (metric, value, quote) => fact({ metric, value, quote, page: 1 });
+  const r = validateAnswer({
+    doc: baseDoc, flags: [], records: [],
+    facts: [mk('profit_before_tax', 60, 'Profit before tax 60.00 crore'), mk('tax_expense', 12, 'Tax expense 12.00 crore'), mk('profit_after_tax', 47.58, 'Profit after tax 47.58 crore for FY 2025-26')],
+  }, { recipe: fin, prep, win: prep.windows[0] });
+  assert.ok(r.facts.every((f) => f.status === 'unverified' && f.reason === 'arithmetic_mismatch'), JSON.stringify(r.facts.map((f) => [f.metric, f.status])));
+  const ok = validateAnswer({
+    doc: baseDoc, flags: [], records: [],
+    facts: [mk('profit_before_tax', 60, 'Profit before tax 60.00 crore'), mk('tax_expense', 12, 'Tax expense 12.00 crore'), mk('profit_after_tax', 48, 'Profit after tax 47.58 crore for FY 2025-26')],
+  }, { recipe: fin, prep, win: prep.windows[0] });
+  assert.ok(q(1, 'x'));
+  assert.ok(ok.facts.filter((f) => f.metric !== 'profit_after_tax').every((f) => f.status === 'verified'));
+});
+
+test('scanned PDFs and images cannot be checked, so their facts wait as unverified', async () => {
+  const buf = await makePdf([[''], ['']], { blank: true });
+  const prep = await prepare({ kind: 'pdf', buf, name: 's.pdf' }, cfg);
+  const r = validateAnswer({ doc: baseDoc, flags: [], records: [], facts: [fact()] }, { recipe: fin, prep, win: prep.windows[0] });
+  assert.equal(r.facts[0].status, 'unverified');
+  assert.equal(r.facts[0].reason, 'no_text_layer');
+});
+
+test('window page numbers are turned into whole-file page numbers', async () => {
+  const small = { ...cfg, wholeFileMaxPages: 3, windowPages: 4, overlapPages: 1, maxWindows: 10 };
+  const pages = Array.from({ length: 8 }, (_, i) => [i === 5 ? 'Revenue from operations Rs 120.50 crore for FY 2025-26' : `filler page number ${i + 1} with quite a lot of other text in it so the page has a text layer`]);
+  const prep = await prepare({ kind: 'pdf', buf: await makePdf(pages), name: 'w.pdf' }, small);
+  assert.deepEqual(prep.windows.map((w) => [w.from, w.to]), [[1, 4], [4, 7], [7, 8]]);
+  // page 6 of the file is page 3 of window 2 (pages 4-7)
+  const r = validateAnswer({ doc: baseDoc, flags: [], records: [], facts: [fact({ page: 3 })] }, { recipe: fin, prep, win: prep.windows[1] });
+  assert.equal(r.facts[0].status, 'verified');
+  assert.equal(r.facts[0].page, 6);
+});
+
+test('text files (Word/Excel) are checked against their own extracted text', async () => {
+  const prep = await prepare({ kind: 'text', buf: Buffer.from('Sanction letter\nLimit Rs 25.00 crore cash credit facility with IOB\nRate 9.5 percent'), name: 'a.txt' }, cfg);
+  const rec = RECIPES.debt;
+  const f = { metric: 'sanctioned_limit', scope: 'iob cash credit', period: '2026-03-31', value: 25, unit: 'INR_crore', page: 1, quote: 'Limit Rs 25.00 crore cash credit facility with IOB', confidence: 'high' };
+  const r = validateAnswer({ doc: { ...baseDoc, type: 'sanction_letter' }, flags: [], records: [], facts: [f, { ...f, metric: 'interest_rate_percent', unit: 'percent', value: 11, quote: 'Rate 9.5 percent' }] }, { recipe: rec, prep, win: prep.windows[0] });
+  assert.equal(r.facts[0].status, 'verified');
+  assert.equal(r.facts[1].status, 'unverified');
+  assert.equal(r.facts[1].reason, 'value_not_in_quote');
+});
+
+test('records: allowed types only, ids are stable, personal attributes are dropped, amounts converted', async () => {
+  const prep = await pdfPrep([['Income Tax Appeal No 123 of 2024 before CIT(A) demand Rs 2.5 crore for AY 2017-18']]);
+  const rec = RECIPES.litigation;
+  const r1 = {
+    type: 'tax_proceeding', title: 'Income tax appeal AY 2017-18', parties: ['Rays Power Experts Limited', 'Income Tax Department'], reference: 'Appeal No 123 of 2024',
+    date: '12 June 2024', status: 'pending', amount: 250, amount_unit: 'INR_lakh',
+    attrs: [{ name: 'Assessment Year', value: '2017-18' }, { name: 'pan', value: 'ABCDE1234F' }, { name: 'Phone No', value: '9999999999' }, { name: 'authority', value: 'CIT(A) mail me@x.com' }],
+    page: 1, quote: 'Income Tax Appeal No 123 of 2024 before CIT(A) demand Rs 2.5 crore', confidence: 'high',
+  };
+  const out = validateAnswer({ doc: { ...baseDoc, type: 'tax_notice_or_order' }, flags: [], facts: [], records: [r1, { ...r1, type: 'contract' }, { ...r1, title: '' }] }, { recipe: rec, prep, win: prep.windows[0] });
+  assert.equal(out.records.length, 1);
+  const x = out.records[0];
+  assert.equal(x.status, 'verified');
+  assert.equal(x.date, '2024-06-12');
+  assert.equal(x.amount_crore, 2.5);
+  assert.deepEqual(Object.keys(x.attrs).sort(), ['assessment_year', 'authority']);
+  assert.equal(x.attrs.authority, 'CIT(A) mail [removed]');
+  assert.equal(out.rejected.filter((y) => y.why === 'record_type_not_allowed').length, 1);
+  assert.equal(out.rejected.filter((y) => y.why === 'no_title').length, 1);
+  // same case seen again gets the same id, and formatting differences in the title don't matter when reference is the same
+  const out2 = validateAnswer({ doc: baseDoc, flags: [], facts: [], records: [{ ...r1, title: 'IT appeal (AY 2017-18)' }] }, { recipe: rec, prep, win: prep.windows[0] });
+  assert.equal(out2.records[0].id, x.id);
+});
+
+test('flags keep their kind and the document type is closed to the known list', async () => {
+  const prep = await pdfPrep([['Some text on a page here for the layer to exist okay']]);
+  const r = validateAnswer({ doc: { ...baseDoc, type: 'wild_guess' }, facts: [], records: [], flags: [{ kind: 'deadline', text: 'Pay by 31 Oct 2026', page: 1, quote: null }, { kind: 'weird', text: 'x', page: null, quote: null }, { kind: 'other' }] }, { recipe: fin, prep, win: prep.windows[0] });
+  assert.equal(r.doc.type, 'other');
+  assert.deepEqual(r.flags.map((f) => f.kind), ['deadline', 'other']);
+});
+
+test('garbage input does not crash the validator', async () => {
+  const prep = await pdfPrep([['Some text on a page here for the layer to exist okay']]);
+  for (const bad of [null, 'text', 42, [], { facts: 'no', records: 5, flags: {} }, { doc: 7 }]) {
+    const r = validateAnswer(bad, { recipe: fin, prep, win: prep.windows[0] });
+    assert.deepEqual([r.facts.length, r.records.length, r.flags.length], [0, 0, 0]);
+  }
+});
+
+test('answers for several windows of one file are merged without duplicates', async () => {
+  const prep = await pdfPrep([['Revenue from operations Rs 120.50 crore for FY 2025-26'], ['Revenue from operations Rs 120.50 crore for FY 2025-26']]);
+  const v = (page, extra = {}) => validateAnswer({ doc: { ...baseDoc, ...extra }, flags: [{ kind: 'deadline', text: 'Same flag', page: 1, quote: null }], records: [], facts: [fact({ page })] }, { recipe: fin, prep, win: prep.windows[0] });
+  const merged = mergeResults([v(1, { readable: false, note: 'first part blurry' }), v(2, { note: 'second part ok' })]);
+  assert.equal(merged.facts.length, 1);
+  assert.equal(merged.flags.length, 1);
+  assert.equal(merged.doc.readable, true);
+  assert.match(merged.doc.note, /first part blurry \| second part ok/);
+});
+
+test('the JSON schema sent to Gemini is valid for every recipe and lists only that recipe\'s ids', () => {
+  for (const [id, r] of Object.entries(RECIPES)) {
+    const s = buildSchema(r);
+    assert.deepEqual(s.required, ['doc', 'facts', 'records', 'notes', 'flags']);
+    assert.ok(s.properties.notes.items.properties.topic.enum.includes('litigation_and_disputes'));
+    assert.ok(s.properties.facts.items.required.includes('entity'));
+    assert.deepEqual(s.properties.records.items.properties.type.enum, r.records);
+    assert.ok(s.properties.facts.items.properties.metric.enum.length >= 1, id);
+    JSON.stringify(s);
+  }
+});
+
+test('figures are tied to the company they belong to; group companies never share a key', async () => {
+  const prep = await pdfPrep([['Revenue from operations Rs 120.50 crore for FY 2025-26 and Revenue from operations Rs 9.10 crore for FY 2025-26']]);
+  const facts = [
+    fact({ entity: 'Rays Power Experts Limited', value: 120.5, quote: 'Revenue from operations Rs 120.50 crore for FY 2025-26' }),
+    fact({ entity: 'Rays O&M Experts Private Limited', value: 9.1, quote: 'Revenue from operations Rs 9.10 crore for FY 2025-26' }),
+    fact({ entity: null, value: 9.1, quote: 'Revenue from operations Rs 9.10 crore for FY 2025-26' }),
+  ];
+  const r = validateAnswer({ doc: { ...baseDoc, entity: null }, flags: [], records: [], facts }, { recipe: fin, prep, win: prep.windows[0] });
+  assert.deepEqual(r.facts.map((f) => f.key), [
+    'revenue_from_operations|FY2025-26|rpel|standalone',
+    'revenue_from_operations|FY2025-26|rays o&m experts|standalone',
+    'revenue_from_operations|FY2025-26|unspecified|standalone',
+  ]);
+  // with no company on the figure, the company named on the document is used
+  const r2 = validateAnswer({ doc: baseDoc, flags: [], records: [], facts: [fact({ entity: null })] }, { recipe: fin, prep, win: prep.windows[0] });
+  assert.equal(r2.facts[0].entity, 'RPEL');
+});
+
+test('quantities such as installed MW are accepted only with unit "other"', async () => {
+  const prep = await pdfPrep([['Our installed capacity is 12.5 MW across all plants in the state']]);
+  const biz = RECIPES.business;
+  const q = (o) => ({ metric: 'installed_capacity_mw', scope: null, period: '2026-03-31', value: 12.5, unit: 'other', page: 1, quote: 'Our installed capacity is 12.5 MW across all plants', confidence: 'high', entity: null, ...o });
+  const r = validateAnswer({ doc: { ...baseDoc, type: 'other' }, flags: [], records: [], facts: [q(), q({ unit: 'INR_crore' })] }, { recipe: biz, prep, win: prep.windows[0] });
+  assert.equal(r.facts.length, 1);
+  assert.equal(r.facts[0].status, 'verified');
+  assert.equal(r.rejected.filter((y) => y.why === 'unit_mismatch').length, 1);
+});
+
+test('notes: topic is closed to the list, quotes are checked, personal data is removed, tiny notes are dropped', async () => {
+  const prep = await pdfPrep([['The company shall not create any charge on its assets without the written consent of the lender. Contact a.b@x.co.in']]);
+  const n = (o) => ({ topic: 'borrowings_and_security', text: 'The company may not create any charge on its assets without the lender\'s written consent.', page: 1, quote: 'shall not create any charge on its assets without the written consent of the lender', confidence: 'high', ...o });
+  const r = validateAnswer({
+    doc: baseDoc, flags: [], facts: [], records: [],
+    notes: [n(), n({ topic: 'made_up_topic', text: 'Lender consent is needed for any new charge; contact a.b@x.co.in for the form.', quote: 'This sentence is not in the document at all anywhere' }), n({ text: 'Too short' }), 'junk', null],
+  }, { recipe: RECIPES.debt, prep, win: prep.windows[0] });
+  assert.equal(r.notes.length, 2);
+  assert.equal(r.notes[0].status, 'verified');
+  assert.equal(r.notes[0].topic, 'borrowings_and_security');
+  assert.equal(r.notes[1].status, 'unverified');
+  assert.equal(r.notes[1].topic, 'other');
+  assert.ok(!/@/.test(r.notes[1].text), 'e-mail removed');
+  assert.equal(r.rejected.filter((y) => y.why === 'note_too_short').length, 1);
+  assert.match(r.doc.summary, /Audited standalone/);
+  assert.equal(r.doc.entity, 'RPEL');
+  // the same statement gets the same id, however it is spaced
+  const again = validateAnswer({ doc: baseDoc, flags: [], facts: [], records: [], notes: [n({ text: '  The company may not create any charge on its assets   without the lender\'s written consent. ' })] }, { recipe: RECIPES.debt, prep, win: prep.windows[0] });
+  assert.equal(again.notes[0].id, r.notes[0].id);
+});
+
+test('at most 20 notes are kept per answer', async () => {
+  const prep = await pdfPrep([['Some text on a page here for the layer to exist okay']]);
+  const many = Array.from({ length: 30 }, (_, i) => ({ topic: 'other', text: `Statement number ${i} that is long enough to count`, page: 1, quote: 'Some text on a page here', confidence: 'medium' }));
+  const r = validateAnswer({ doc: baseDoc, flags: [], facts: [], records: [], notes: many }, { recipe: fin, prep, win: prep.windows[0] });
+  assert.equal(r.notes.length, 20);
+});
+
+test('windows of one file: notes are merged without duplicates and summaries are joined', async () => {
+  const prep = await pdfPrep([['Some text on a page here for the layer to exist okay'], ['Some text on a page here for the layer to exist okay']]);
+  const note = (t) => ({ topic: 'other', text: t, page: 1, quote: 'Some text on a page here', confidence: 'high' });
+  const a = validateAnswer({ doc: { ...baseDoc, summary: 'Part one covers the first schedule.' }, flags: [], facts: [], records: [], notes: [note('A statement long enough to keep'), note('Another statement long enough')] }, { recipe: fin, prep, win: prep.windows[0] });
+  const b = validateAnswer({ doc: { ...baseDoc, summary: 'Part two covers the second schedule.' }, flags: [], facts: [], records: [], notes: [note('A statement long enough to keep'), note('A third statement long enough')] }, { recipe: fin, prep, win: prep.windows[0] });
+  const m = mergeResults([a, b]);
+  assert.equal(m.notes.length, 3);
+  assert.match(m.doc.summary, /Part one.*Part two/);
+});
