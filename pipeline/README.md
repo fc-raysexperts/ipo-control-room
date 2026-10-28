@@ -8,7 +8,7 @@ It never touches the website. The website (Vercel) ignores this folder (`.vercel
 
 | When (IST) | What |
 |---|---|
-| 13:47 | GitHub starts the job. It lists the Drive folder (no Gemini), queues new or changed files, then sends files to Gemini one at a time, at most 10 calls a minute, until 450 calls are used. |
+| 13:47 | GitHub starts the job. It lists the Drive folder (no Gemini), queues new or changed files, then sends files to Gemini one at a time, at most 9 new calls a minute (and at most 3 running at the same time), until 450 calls are used. |
 | 01:47 (next night) | A top-up run uses whatever is left of the same quota day (usually nothing). |
 
 Google's free quota day ends at midnight Pacific time (12:30 IST in summer, 13:30 IST in winter). The first run is scheduled after that, so every day starts with a fresh allowance.
@@ -119,15 +119,15 @@ Source order for a number stated more than once: 1 Zoho Books, 2 audited account
 
 | Limit (Gemini 3.5 Flash-Lite, free) | Google allows | We use |
 |---|---|---|
-| Calls per minute | 15 | 10 at most, spaced 6 seconds apart |
-| Tokens per minute | 250,000 | 200,000 at most (counted over any 60 seconds) |
+| Calls per minute | 15 | 9 started at most, about 6.7 seconds apart, never more than 3 running at once (Google counts a call when it finishes, so calls still running add to the next minute) |
+| Tokens per minute | 250,000 | 175,000 at most (counted over any 60 seconds; a PDF page is counted as 560 tokens, and the real size of every answer is used to correct the estimate) |
 | Calls per day | 500 | 450 at most |
 
 * The day count is kept in the database, so two runs on the same day can never add up to more than 450. The count follows Google's Pacific-time day.
 * A file that needs several calls is started only if all of them fit in what is left today; otherwise a smaller file goes first and the big one waits for tomorrow.
 * If Google itself says the day's quota is used, the run stops cleanly and the file stays queued.
 * Failed calls may also count against Google's quota, so the cap leaves 50 calls of headroom.
-* GitHub Actions: a private repository has 2,000 free minutes a month. A full day of calls takes about 45 to 90 minutes (10 calls a minute is the pace limit), so the first five days use roughly 250 to 450 minutes; later days take a few minutes.
+* GitHub Actions: a private repository has 2,000 free minutes a month. A full day of calls takes about 65 to 90 minutes (9 calls a minute is the pace limit), so the first five days use roughly 250 to 450 minutes; later days take a few minutes.
 * Upstash free tier: 500,000 commands a month. The first full read uses roughly 10,000 to 15,000 (about 4 per file plus 1 per call).
 * Free-tier Gemini requests may be used by Google to improve its products; this was accepted for this data room.
 

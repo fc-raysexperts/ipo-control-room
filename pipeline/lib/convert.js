@@ -159,7 +159,9 @@ export function splitText(text, size, overlap) {
   return out;
 }
 
-const PDF_TOKENS_PER_PAGE = 258;
+// Google's media-resolution guide: a PDF page costs 560 tokens on Gemini 3 models (the old 258 was the Gemini 2 figure).
+// The limiter also learns the real number from every answer, so this only has to be a good starting point.
+const PDF_TOKENS_PER_PAGE = 560;
 const PROMPT_TOKENS = 2500; // rules + recipe + schema, rough
 
 // MCA e-forms: the pages only show "Please wait..." while the filled-in data sits in an XML layer (XFA) inside the PDF.

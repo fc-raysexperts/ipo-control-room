@@ -1,5 +1,16 @@
 # Changelog (data room reader)
 
+## 1.2.2 - 28 Oct 2026
+
+Found by comparing Google AI Studio's rate-limit panel (12 calls and 348K input tokens in the busiest minute, against limits of 15 and 250K) with our own limiter. Google did not refuse anything (the file register shows no rate-limit failures), but we were running closer to the edge than we meant to. Replace the files listed in the update.
+
+* **Token estimate corrected.** A PDF page was counted as 258 tokens, which is the old Gemini 2 figure. Google's media-resolution guide gives 560 tokens per page for Gemini 3 models, so every PDF was counted at less than half its real size and the 200K guard let through up to about 350K in a busy minute. Now 560 per page.
+* **The limiter learns from every answer.** After each call the real input size (from Google's answer) is compared with our estimate. If we were too low, later estimates are raised at once (up to 4 times); if we were too high, the correction comes down slowly, and never below the starting figure. Calls that are still running are counted at the corrected size.
+* **Safer defaults.** Share of Google's token limit we may use: 70% (175,000 a minute, was 80%). New calls started per minute: 9 (was 10). Files in progress at once: 3 (was 4). Google appears to count a call when it finishes, not when it starts, so calls still running at a minute's edge add up: with 10 starts and 4 running, up to 14 can land in one minute (the real run showed 13). With 9 and 3 the most that can land is 12. A full day of 450 calls now takes about 65 to 75 minutes instead of 50; the time limit of the job is 175 minutes. Changeable with `GEMINI_RPM_TARGET`, `GEMINI_TPM_USE` and `INGEST_CONCURRENCY` (a GitHub variable that is set overrides the new defaults).
+* **"Too many requests" from Google now stops everyone.** Before, only the worker that got the answer waited; the other workers kept sending and could be turned away too, using up their tries and the day's calls. Now all workers wait (at least the time Google names, and 20 seconds times the try number), and the rest of the run goes 25% slower with a 15% smaller token budget each time it happens (never more than 3 times slower or half the budget).
+* **Pace check in the run summary.** One new line says how many calls were started and how many tokens were used in the busiest 60 seconds (as we counted them), how far the estimate had to be corrected, and whether the run had to slow down. This is the number to compare with AI Studio.
+* Tests: 143 (all 136 earlier ones kept; 5 new for the limiter and 2 for the run; the summary line is also checked in the existing run test). A simulation of 450 calls with the old and new settings (real size 560 tokens a page) gave a busiest minute of 265K to 280K tokens before and 165K to 171K after.
+
 ## 1.2.1 - 28 Oct 2026
 
 Found by reading the first v1.2 file register and inbox (434 files read, 1,211 items in the inbox). Replace the files listed in the update; nothing else changes.

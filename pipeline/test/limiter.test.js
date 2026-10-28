@@ -75,3 +75,73 @@ test('concurrent callers still get spaced out', async () => {
   starts.sort((a, b) => a - b);
   for (let i = 1; i < starts.length; i++) assert.ok(starts[i] - starts[i - 1] >= 6000);
 });
+
+test('learns from the real size of answers: an estimate that was too low is raised at once, and never goes below the starting figure', async () => {
+  const clock = fakeClock();
+  // budget = 250,000 x 0.7 = 175,000 tokens a minute. We estimate 40,000 per call, but each call really has 100,000 input tokens.
+  const lim = await new Limiter({ store: tmpStore(), rpm: 600, tpm: 250000, tpmUse: 0.7, dailyCap: 100, now: clock.now, sleep: clock.sleep }).init();
+  const t1 = await lim.acquire(40000);
+  t1.done(100500, 100000);
+  assert.equal(lim.scale, 2.5);
+  const a = clock.now();
+  const t2 = await lim.acquire(40000); // now counted as 100,000: 100,500 + 100,000 > 175,000, so it has to wait for the first call to leave the minute
+  assert.ok(clock.now() - a >= 60000, `second call started after only ${clock.now() - a} ms`);
+  t2.done(30000, 30000); // smaller than estimated this time: the correction comes down slowly, not at once
+  assert.ok(lim.scale < 2.5 && lim.scale > 2, `scale ${lim.scale}`);
+
+  const lim2 = await new Limiter({ store: tmpStore(), rpm: 600, dailyCap: 100, now: clock.now, sleep: clock.sleep }).init();
+  const small = await lim2.acquire(40000);
+  small.done(1000, 500); // far smaller than estimated
+  assert.equal(lim2.scale, 1, 'never below the starting estimate');
+  const tiny = await lim2.acquire(500);
+  tiny.done(9000, 9000); // very small estimates say nothing about the real size
+  assert.equal(lim2.scale, 1);
+  const huge = await lim2.acquire(10000);
+  huge.done(1000000, 1000000);
+  assert.equal(lim2.scale, 4, 'capped at 4 times');
+});
+
+test('calls that are still running are counted at the corrected estimate, so the minute cannot be overfilled by calls in flight', async () => {
+  const clock = fakeClock();
+  const lim = await new Limiter({ store: tmpStore(), rpm: 600, tpm: 250000, tpmUse: 0.7, dailyCap: 100, now: clock.now, sleep: clock.sleep }).init();
+  const first = await lim.acquire(40000);
+  first.done(80000, 80000); // real size is twice the estimate: scale 2
+  await lim.acquire(40000); // still running: counted as 80,000, so the minute holds 160,000
+  const a = clock.now();
+  await lim.acquire(40000); // 160,000 + 80,000 > 175,000: must wait. (At the old uncorrected 40,000 each it would have started at once.)
+  assert.ok(clock.now() - a > 0, 'third call should have waited');
+  assert.ok(lim.peakTokens <= 175000, `busiest minute ${lim.peakTokens}`);
+});
+
+test('after "too many requests" every waiting caller is held back, not only the one that was told off', async () => {
+  const clock = fakeClock();
+  const lim = await new Limiter({ store: tmpStore(), rpm: 600, dailyCap: 100, now: clock.now, sleep: clock.sleep }).init();
+  const t0 = clock.now();
+  lim.backoff(30000);
+  const starts = [];
+  await Promise.all([1, 2, 3].map(async () => { await lim.acquire(100); starts.push(clock.now() - t0); }));
+  assert.equal(starts.length, 3);
+  for (const s of starts) assert.ok(s >= 30000, `a call started after ${s} ms`);
+});
+
+test('slowing down makes the pace and the token budget gentler, within limits', async () => {
+  const clock = fakeClock();
+  const lim = await new Limiter({ store: tmpStore(), rpm: 9, tpm: 250000, tpmUse: 0.7, dailyCap: 100, now: clock.now, sleep: clock.sleep }).init();
+  const base = lim.interval;
+  lim.slowDown();
+  assert.ok(Math.abs(lim.interval - base * 1.25) < 1e-6);
+  assert.equal(lim.tokenBudget, Math.floor(175000 * 0.85));
+  for (let i = 0; i < 30; i++) lim.slowDown();
+  assert.ok(lim.interval <= base * 3 + 1e-6, 'never more than 3 times slower');
+  assert.ok(lim.tokenBudget >= 87500, 'never below half the budget');
+  assert.equal(lim.stats().slowdowns, 31);
+});
+
+test('keeps a record of the busiest minute for the run report', async () => {
+  const clock = fakeClock();
+  const lim = await new Limiter({ store: tmpStore(), rpm: 600, dailyCap: 100, now: clock.now, sleep: clock.sleep }).init();
+  for (let i = 0; i < 3; i++) { const t = await lim.acquire(1000); t.done(1500, 1400); }
+  const s = lim.stats();
+  assert.equal(s.peakStarts, 3);
+  assert.equal(s.peakTokens, 4500);
+});

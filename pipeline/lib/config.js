@@ -19,12 +19,12 @@ export function loadConfig(e = env) {
     apiBase: e.GEMINI_API_BASE || 'https://generativelanguage.googleapis.com/v1beta',
     thinking: thinkingSetting(e.GEMINI_THINKING), // 'low' by default; write off to turn it off (an empty GitHub variable means "not set")
     maxOutputTokens: int(e.GEMINI_MAX_OUTPUT, 16000),
-    rpm: int(e.GEMINI_RPM_TARGET, 10), // Google allows 15; we stay lower on purpose
+    rpm: int(e.GEMINI_RPM_TARGET, 9), // Google allows 15; calls START at this pace, and calls still running add to Google's count when they finish, so we stay well below
     tpm: int(e.GEMINI_TPM, 250000),
-    tpmUse: num(e.GEMINI_TPM_USE, 0.8),
+    tpmUse: num(e.GEMINI_TPM_USE, 0.7), // share of Google's 250,000 tokens a minute that our own estimate may use; the rest is safety margin
     rpd: int(e.GEMINI_RPD, 500),
     dailyCap: int(e.GEMINI_DAILY_CAP, 450), // headroom for retries; failed calls may count too
-    concurrency: int(e.INGEST_CONCURRENCY, 4),
+    concurrency: int(e.INGEST_CONCURRENCY, 3), // files in progress at once (each one is a call that may still be running when the next minute starts)
     maxTries: int(e.INGEST_MAX_TRIES, 3),
 
     // --- How files are cut ---

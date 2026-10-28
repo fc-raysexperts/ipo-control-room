@@ -41,6 +41,7 @@ function printSummary(s) {
     `Stored: ${s.factsStored} figures, ${s.recordsStored} register entries, ${s.notesStored ?? 0} notes, ${s.inbox} items in the inbox`,
     ...(s.inboxByReason && s.inboxByReason.length ? ['Inbox by reason:', ...s.inboxByReason.map((x) => `  ${x.count} x ${x.label}`)] : []),
     ...(s.withdrawn ? [`Withdrawn because the file left Drive: ${s.withdrawn}`] : []),
+    ...(s.pace ? [`Pace check (our own count): in the busiest 60 seconds ${s.pace.peakStarts} calls were started and about ${Math.round(s.pace.peakTokens / 1000)}K tokens were used (Google's free limit: 15 calls, 250K tokens). Token estimate correction: x${s.pace.scale}${s.pace.slowdowns ? `; slowed down ${s.pace.slowdowns} time(s) because Google said "too many requests"` : ''}`] : []),
     `Stopped because: ${s.stopReason}`,
     `Google's quota resets next at ${s.nextQuotaReset}`,
   ];
@@ -107,7 +108,7 @@ async function doctor(ctx) {
     try {
       const t = await ctx.limiter.acquire(500);
       const res = await ctx.gemini.generate({ system: 'Reply in JSON only.', userText: 'Return ok=true and say="ready".', parts: [], schema }, o);
-      t.done(res.usage.total);
+      t.done(res.usage.total, res.usage.input);
       const j = parseJsonAnswer(res.text);
       if (j.ok === true) { working = o; ok(`text answer works with style=${o.apiStyle}, thinking=${o.thinking || '(off)'} (${res.usage.total} tokens)`); break; }
       no(`odd answer with style=${o.apiStyle}: ${res.text.slice(0, 80)}`);

@@ -303,6 +303,48 @@ test('rate limits: never more than 10 calls start in any 60 seconds', async () =
   } finally { await t.close(); }
 });
 
+test('a "too many requests" answer from Google pauses the run, repeats the call, and makes the rest of the run slower', async () => {
+  const nodes = [{ id: 'F', name: 'Capital Structure', parent: 'ROOT', mime: FOLDER }, ...['a.txt', 'b.txt', 'c.txt'].map((n, i) => ({ id: 'r' + i, name: n, parent: 'F', mime: 'text/plain', data: Buffer.from(`Document ${n}. Share capital of Rs 10 crore.`), modified: '2026-01-01T00:00:00Z' }))];
+  const clock = fakeClock();
+  let n = 0;
+  const handler = () => (++n === 1
+    ? { status: 429, json: { error: { message: 'Quota exceeded for metric generate_content_free_tier_input_token_count. Please retry in 25s.' } } }
+    : interactionReply(ans(doc('other'))));
+  const t = await setup({ nodes, handler, clock });
+  const stamps = [];
+  try {
+    await disc(await t.mkCtx());
+    const ctx = await t.mkCtx({ concurrency: 1 });
+    const orig = ctx.gemini.generate.bind(ctx.gemini);
+    ctx.gemini.generate = async (...a) => { stamps.push(clock.now()); return orig(...a); };
+    const s = await run(ctx);
+    assert.equal(s.totals.done, 3);
+    assert.equal(s.totals.failed, 0);
+    assert.equal(stamps.length, 4); // the told-off call is repeated once
+    assert.ok(stamps[1] - stamps[0] >= 26000, `repeated after only ${stamps[1] - stamps[0]} ms`);
+    assert.equal(s.pace.slowdowns, 1);
+    // after that the calls are spaced 25% wider than the normal 60/rpm seconds
+    const normal = 60000 / t.cfg.rpm;
+    assert.ok(stamps[3] - stamps[2] >= normal * 1.25 - 20, `gap ${stamps[3] - stamps[2]} ms`);
+  } finally { await t.close(); }
+});
+
+test('the run summary carries a pace check: busiest minute and how far the token estimate had to be corrected', async () => {
+  const nodes = textTree(['a.txt', 'b.txt', 'c.txt']);
+  // every answer says it really used 60,000 input tokens, far more than our estimate for a short text file
+  const handler = () => interactionReply(ans(doc('other')), { total_input_tokens: 60000, total_output_tokens: 200, total_tokens: 60200 });
+  const t = await setup({ nodes, handler });
+  try {
+    await disc(await t.mkCtx());
+    const s = await run(await t.mkCtx({ concurrency: 1 }));
+    assert.equal(s.totals.done, 3);
+    assert.equal(s.pace.scale, 4);
+    assert.ok(s.pace.peakStarts >= 1 && s.pace.peakStarts <= t.cfg.rpm, `peak starts ${s.pace.peakStarts}`);
+    assert.ok(s.pace.peakTokens > 60000, `peak tokens ${s.pace.peakTokens}`);
+    assert.ok(s.pace.peakTokens <= 60200 * 3 + 1);
+  } finally { await t.close(); }
+});
+
 // ----- failure handling -----
 function textTree(names) {
   const mk = (id, name, data) => ({ id, name, parent: 'F', mime: 'text/plain', data: Buffer.from(data), modified: '2026-01-01T00:00:00Z' });

@@ -343,13 +343,18 @@ export async function runQueue(ctx) {
       rec.calls = (rec.calls || 0) + 1;
       try {
         const res = await gemini.generate({ system: SYSTEM, userText: text, parts: built.parts, schema });
-        ticket.done(res.usage.total);
+        ticket.done(res.usage.total, res.usage.input);
         return parseJsonAnswer(res.text);
       } catch (e) {
         if (!(e instanceof GeminiError)) throw e;
         lastErr = e;
         if (e.kind === 'rate_day') { limiter.markExhausted(); throw new DailyCapReached(`Google says today's quota is used: ${e.message}`); }
-        if (e.kind === 'rate_minute') { await sleep(Math.max(e.retryAfterMs || 0, 15000 * attempt)); continue; }
+        if (e.kind === 'rate_minute') {
+          // Google says we are too fast: ALL workers wait (not just this one), and the rest of the run goes slower and lighter
+          limiter.backoff(Math.max(e.retryAfterMs || 0, 20000 * attempt));
+          limiter.slowDown();
+          continue;
+        }
         if (e.kind === 'server' || e.kind === 'bad_json') { await sleep(5000 * attempt); continue; }
         throw e;
       }
@@ -489,6 +494,7 @@ export async function runQueue(ctx) {
     baseline: baselineInfo, phase, withdrawn: stats.dropped,
     pendingByBatch: pending.reduce((m, r) => ((m[batchOf(r)] = (m[batchOf(r)] || 0) + 1), m), {}),
     pendingCalls, daysLeft: Math.ceil(pendingCalls / Math.max(1, cfg.dailyCap)),
+    pace: limiter.stats ? { ...limiter.stats(), rpm: cfg.rpm, tokenBudget: limiter.tokenBudget } : null,
     factsStored: Object.keys(resolver.facts).length, inbox: resolver.inbox.length, inboxByReason: inboxBreakdown(resolver.inbox).slice(0, 12), notesStored: Object.keys(resolver.notes).length,
     recordsStored: Object.values(resolver.records).reduce((a, m) => a + Object.keys(m).length, 0),
     partial: stats.partial, failures: stats.failures.slice(0, 50), nextQuotaReset: istString(nextPacificReset(now())),
