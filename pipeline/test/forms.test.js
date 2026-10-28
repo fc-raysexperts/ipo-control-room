@@ -5,7 +5,7 @@ import { loadConfig } from '../lib/config.js';
 import { prepare } from '../lib/convert.js';
 import { hasPdfHeader, unwrapSigned, xfaDatasets, xmlToText, embeddedFiles, xbrlToText } from '../lib/pdf.js';
 import { AppError } from '../lib/util.js';
-import { makePdf, makeXfaPdf, makeSignedEnvelope, FORM_XML, XBRL_XML } from './helpers.js';
+import { makePdf, makeXfaPdf, makeSignedEnvelope, makeDocx, PNG, FORM_XML, XBRL_XML } from './helpers.js';
 
 const cfg = loadConfig({});
 
@@ -59,9 +59,31 @@ test('a signed envelope holding an ordinary PDF (no form data) is read as a norm
   assert.equal(prep.pages, 1);
 });
 
-test('a file that is neither a PDF nor a signed form fails with a clear message', async () => {
-  await assert.rejects(() => prepare({ kind: 'pdf', buf: Buffer.from('this is plain text, not a pdf '.repeat(20)), name: 'x.pdf' }, cfg),
-    (e) => e instanceof AppError && /not a readable PDF/.test(e.message) && e.code === 'BAD_PDF');
+test('a file that is neither a PDF nor a signed form (nor anything else readable) fails with a clear message that says what it is', async () => {
+  const junk = Buffer.from(Array.from({ length: 300 }, (_, i) => (i * 37 + 11) % 256));
+  await assert.rejects(() => prepare({ kind: 'pdf', buf: junk, name: 'x.pdf' }, cfg),
+    (e) => e instanceof AppError && /not a readable PDF/.test(e.message) && /300 bytes, starts with 0b/.test(e.message) && e.code === 'BAD_PDF');
+  await assert.rejects(() => prepare({ kind: 'pdf', buf: Buffer.alloc(0), name: 'x.pdf' }, cfg),
+    (e) => e instanceof AppError && /0 bytes/.test(e.message) && e.code === 'BAD_PDF');
+});
+
+test('a file with a .pdf name that is really a Word file, a picture, a web page or plain text is read as what it is', async () => {
+  const word = await prepare({ kind: 'pdf', buf: makeDocx(['Hearing notice dated 31 October 2023 for the assessment year 2017-18, response due in 15 days.']), name: 'Hearing Notice.pdf' }, cfg);
+  assert.equal(word.mode, 'text');
+  assert.match(word.fullText, /Hearing notice dated 31 October 2023/);
+  assert.match(word.via, /not really a PDF/);
+  const img = await prepare({ kind: 'pdf', buf: PNG, name: 'scan.pdf' }, cfg);
+  assert.equal(img.mode, 'image');
+  assert.match(img.via, /picture/);
+  const html = await prepare({ kind: 'pdf', buf: Buffer.from('<html><body><h1>Notice under section 250</h1><p>The appeal is listed for hearing on 31 October 2023 before the Commissioner of Income Tax (Appeals).</p></body></html>'), name: 'n.pdf' }, cfg);
+  assert.equal(html.mode, 'text');
+  assert.match(html.fullText, /Notice under section 250/);
+  assert.doesNotMatch(html.fullText, /<h1>/);
+  const txt = await prepare({ kind: 'pdf', buf: Buffer.from('this is plain text, not a pdf '.repeat(20)), name: 'x.pdf' }, cfg);
+  assert.equal(txt.mode, 'text');
+  const rtf = await prepare({ kind: 'pdf', buf: Buffer.from('{\\rtf1\\ansi Hearing notice for the assessment year 2017-18 is fixed for 31 October 2023 before the appellate authority.}'), name: 'r.pdf' }, cfg);
+  assert.equal(rtf.mode, 'text');
+  assert.match(rtf.fullText, /Hearing notice for the assessment year/);
 });
 
 test('an ordinary PDF that happens to mention Adobe Reader is not mistaken for an e-form', async () => {

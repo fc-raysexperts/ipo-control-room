@@ -8,7 +8,7 @@ import { FileStore, RedisStore } from '../lib/store.js';
 import { Limiter } from '../lib/limiter.js';
 import { Drive } from '../lib/drive.js';
 import { Gemini } from '../lib/gemini.js';
-import { discover, runQueue, retryFailed, rebuild, loadResolver, requeueFormFiles, recheckParked, requeueLockedFiles, FatalError } from '../lib/engine.js';
+import { discover, runQueue, retryFailed, rebuild, loadResolver, requeueFormFiles, recheckParked, recheckStrict, requeueLockedFiles, FatalError } from '../lib/engine.js';
 import { INBOX_COLUMNS, inboxRows, inboxBreakdown, inboxCountByFile } from '../lib/inbox.js';
 import { buildRows, toCsv, dailyProgress } from '../lib/manifest.js';
 import { fakeClock, makePdf, makeDocx, makeWorkbook, makeZip, makeXfaPdf, makeSignedEnvelope, FORM_XML, PNG, startMockDrive, startMockGemini, startMockRedis, interactionReply } from './helpers.js';
@@ -989,5 +989,85 @@ test('one-time re-queue: PDFs that failed as "password-protected" are put back o
     const s = await run(await t.mkCtx());
     assert.equal((await t.store.hgetall('files')).itr.status, 'done');
     assert.equal(s.totals.done >= 1, true);
+  } finally { await t.close(); }
+});
+
+
+// ---------- version 1.2.4: the one-time check of saved figures with the improved quote check ----------
+test('version 1.2.4 re-checks saved figures once: parks what was confirmed through a piece of a grouped number, confirms XBRL fractions, re-queues only files with a quote the new check can find', async () => {
+  const seen = {};
+  const t = await setup({ nodes: await recheckNodes(), handler: recheckHandler(seen) });
+  try {
+    await disc(await t.mkCtx());
+    await run(await t.mkCtx());
+    const sh = await t.store.get('res:sh');
+    const base = sh.facts.find((f) => f.metric === 'paid_up_share_capital' && f.status === 'verified');
+    assert.ok(base);
+    const wrong = { ...base, metric: 'authorised_share_capital', scope: 'unspecified', key: 'authorised_share_capital|2014-09-30|rpel|unspecified', period: '2014-09-30', value: 50, rawValue: 50, unit: 'INR_crore', rawUnit: 'INR_crore',
+      quote: 'Authorized Share Capital shall be Rs. 5,00,00,000 (Rupees Five Crore) divided into 50,00,000 Equity Share of Rs 10/- each', status: 'verified', reason: null };
+    const frac = { ...base, metric: 'holding_percent', scope: 'rahul gupta', key: 'holding_percent|2014-03-31|rpel|rahul gupta', period: '2014-03-31', value: 0.7, rawValue: 0.7, unit: 'percent', rawUnit: 'percent',
+      quote: 'PercentageOfShareholdingInCompany [at 2014-03-31]: 0.7 Pure', status: 'unverified', reason: 'value_not_in_quote' };
+    sh.facts.push(wrong, frac);
+    await t.store.set('res:sh', sh);
+    const mgt = await t.store.get('res:mgt');
+    mgt.facts[0].status = 'unverified'; mgt.facts[0].reason = 'quote_not_found'; mgt.facts[0].quote = '45000000';   // a bare number: the new check can find it
+    await t.store.set('res:mgt', mgt);
+    const afs = await t.store.get('res:afs');
+    afs.facts[0].status = 'unverified'; afs.facts[0].reason = 'quote_not_found';                                   // a sentence: nothing new for it
+    await t.store.set('res:afs', afs);
+    await t.store.set('migrated', { recheck1: 'x', formdata1: 'x' });
+    await rebuild(t.store);
+    // a file that failed only because it has a .pdf name but is not a PDF is read again; any other failure stays failed
+    await t.store.hset('files', {
+      bad: { id: 'bad', name: 'Hearing Notice.pdf', path: 'L', kind: 'pdf', status: 'failed', error: 'The file is not a readable PDF (no PDF header, and no signed form inside it)', tries: 3, permanent: true, priority: 9, recipe: 'general', batch: 'first' },
+      oth: { id: 'oth', name: 'Other.pdf', path: 'L', kind: 'pdf', status: 'failed', error: 'Google refused the file', tries: 3, permanent: true, priority: 9, recipe: 'general', batch: 'first' },
+    });
+
+    const files = await t.store.hgetall('files');
+    const out = await recheckStrict(t.store, files);
+    assert.equal(files.bad.status, 'pending'); assert.equal(files.bad.tries, 0); assert.equal(files.oth.status, 'failed');
+    assert.equal(out.demoted, 1, 'the 50 crore taken out of 50,00,000');
+    assert.equal(out.promoted, 1, '0.7 Pure');
+    assert.equal(out.requeued, 2, 'Form MGT-7 and the misnamed notice');
+    assert.equal(files.mgt.status, 'pending'); assert.equal(files.afs.status, 'done'); assert.equal(files.sh.status, 'done');
+    assert.match(files.mgt.note, /1\.2\.4/);
+    const x = await t.store.get('res:sh');
+    const w = x.facts.find((f) => f.metric === 'authorised_share_capital'), p = x.facts.find((f) => f.metric === 'holding_percent');
+    assert.equal(w.status, 'unverified'); assert.equal(w.reason, 'value_not_in_quote');
+    assert.equal(p.status, 'verified'); assert.equal(p.value, 70);
+    const r = await loadResolver(t.store);
+    assert.ok(!Object.values(r.facts).some((f) => f.metric === 'authorised_share_capital' && f.value === 50), '50 crore is no longer stored (the 5 crore of Form SH-7 is)');
+    assert.ok(Object.values(r.facts).some((f) => f.metric === 'holding_percent' && f.value === 70), 'stored as 70 percent');
+    assert.ok(r.inbox.some((i) => i.reason === 'value_not_in_quote' && i.value === 50));
+    const m = await t.store.get('migrated');
+    assert.ok(m.strict1 && m.recheck1 === 'x'); assert.equal(m.strict1Demoted, 1); assert.equal(m.strict1Promoted, 1); assert.equal(m.strict1Requeued, 2);
+    // only once
+    const again = await recheckStrict(t.store, await t.store.hgetall('files'));
+    assert.equal(again.skipped, true);
+  } finally { await t.close(); }
+});
+
+test('version 1.2.4: a half finished attempt is completed by the next run, and a clipped quote is never parked for a number that may have been cut off', async () => {
+  const seen = {};
+  const t = await setup({ nodes: await recheckNodes(), handler: recheckHandler(seen) });
+  try {
+    await disc(await t.mkCtx());
+    await run(await t.mkCtx());
+    const sh = await t.store.get('res:sh');
+    const base = sh.facts.find((f) => f.metric === 'paid_up_share_capital' && f.status === 'verified');
+    const long = { ...base, scope: 'long', key: base.key + '|long', value: 77, rawValue: 77, quote: 'x'.repeat(295) + ' 12,05,00,000', status: 'verified', reason: null };
+    sh.facts.push(long);
+    await t.store.set('res:sh', sh);
+    // an earlier attempt corrected the saved results (parked the wrong one) but stopped before rebuilding
+    const wrong = { ...base, metric: 'authorised_share_capital', scope: 'unspecified', key: 'authorised_share_capital|2014-09-30|rpel|unspecified', period: '2014-09-30', value: 50, rawValue: 50, unit: 'INR_crore', rawUnit: 'INR_crore',
+      quote: 'Rs. 5,00,00,000 divided into 50,00,000 shares', status: 'unverified', reason: 'value_not_in_quote' };
+    sh.facts.push(wrong);
+    await t.store.set('res:sh', sh);
+    await t.store.set('migrated', { recheck1: 'x', formdata1: 'x', strict1Started: '2026-10-28T08:00:00Z' });
+    const out = await recheckStrict(t.store, await t.store.hgetall('files'));
+    assert.equal(out.demoted, 0, 'the clipped quote is left alone');
+    const r = await loadResolver(t.store);
+    assert.ok(r.inbox.some((i) => i.reason === 'value_not_in_quote' && i.value === 50), 'the retry rebuilt the stored figures');
+    assert.ok((await t.store.get('migrated')).strict1);
   } finally { await t.close(); }
 });

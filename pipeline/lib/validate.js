@@ -44,14 +44,92 @@ export function quoteFound(normText, quote) {
   return false;
 }
 
-// Every number that can be read out of a quote. Table rows pasted as comma separated cells ("1201770100895458,90000,NAME")
-// are the reason for the second pattern: there, a comma does not mean thousands.
+// ---- two more ways a quote can be found on a page (version 1.2.4) ----
+// A page, prepared once: the plain text, the text in normal form, and (only when needed) its numbers and words.
+export function pageIndex(raw) {
+  return { raw: String(raw || ''), n: norm(raw), nums: null, tok: null };
+}
+// A quote that is only a number ("9529109", "45000000"): Excel cells and table cells. It is found if the page holds the same
+// number, however it is written there (4,50,00,000 or 4,500,000 or 45000000.00). At least four digits, so "10" never counts.
+export function numericQuoteFound(idx, quote) {
+  const q = String(quote == null ? '' : quote).replace(/₹|\brs\b\.?|\binr\b|\/-|%/gi, ' ').trim();
+  if (!q || /[^\d.,\s()\-]/.test(q)) return false;
+  const want = numberTokens(q.replace(/[()\-]/g, ' ')).filter((n) => n > 0);
+  if (!want.length || want.length > 3) return false;
+  const digits = (q.match(/\d/g) || []).length;
+  if (digits < 4) return false;
+  if (!idx.nums) {
+    idx.nums = new Set();
+    for (const n of numberTokens(idx.raw)) { idx.nums.add(n); if (!Number.isInteger(n)) { idx.nums.add(Math.trunc(n)); idx.nums.add(Math.round(n)); } }
+  }
+  return want.every((n) => idx.nums.has(n));
+}
+// A table row put together by Gemini ("RAHUL GUPTA | 02585172 | Director | 3150000"): the page text often lists the cells in
+// another order or with other cells in between. It is found if every word and number of the quote is on the page, close together
+// (inside a stretch of about three times the quote's length). A sentence that was only paraphrased never gets in this way:
+// this is used for figures only, and only for quotes with at least four different words/numbers, two of them numbers.
+const STOP = new Set(['the', 'and', 'for', 'are', 'was', 'has', 'with', 'from', 'that', 'this', 'not', 'rs', 'inr']);
+function tableShape(quote) {
+  const q = [...new Set(norm(quote).split(' ').filter(Boolean))];
+  if (q.length < 4 || q.length > 40) return null;
+  const numeric = q.filter((t) => /^\d+$/.test(t));
+  if (numeric.length < 2 || !q.some((t) => t.length >= 4 && !STOP.has(t))) return null;
+  if (!numeric.some((t) => t.length >= 3)) return null;
+  return q;
+}
+// Could the extra checks of version 1.2.4 change the outcome for this quote? (used to pick the files to read again)
+export function couldBeRelaxed(quote) {
+  const q = String(quote == null ? '' : quote).replace(/₹|\brs\b\.?|\binr\b|\/-|%/gi, ' ').trim();
+  if (q && !/[^\d.,\s()\-]/.test(q) && (q.match(/\d/g) || []).length >= 4) return true;
+  return tableShape(quote) !== null;
+}
+export function tableQuoteFound(idx, quote) {
+  const q = tableShape(quote);
+  if (!q) return false;
+  if (!idx.tok) {
+    const words = idx.n ? idx.n.split(' ') : [];
+    const pos = new Map();
+    words.forEach((w, i) => { const a = pos.get(w); if (a) a.push(i); else pos.set(w, [i]); });
+    idx.tok = { words, pos };
+  }
+  const { pos } = idx.tok;
+  if (!q.every((t) => pos.has(t))) return false;
+  const span = 3 * q.length + 12;
+  const rare = q.reduce((a, b) => (pos.get(b).length < pos.get(a).length ? b : a));
+  for (const at of pos.get(rare)) {
+    let all = true;
+    for (const t of q) {
+      const arr = pos.get(t);
+      // is there an occurrence within `span` words of `at`?
+      let lo = 0, hi = arr.length - 1, found = false;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (arr[mid] < at - span) lo = mid + 1; else if (arr[mid] > at + span) hi = mid - 1; else { found = true; break; }
+      }
+      if (!found) { all = false; break; }
+    }
+    if (all) return true;
+  }
+  return false;
+}
+export function quoteFoundOnPage(idx, quote, loose) {
+  if (!idx || !idx.n) return false;
+  return quoteFound(idx.n, quote) || numericQuoteFound(idx, quote) || (!!loose && tableQuoteFound(idx, quote));
+}
+
+// Every number that can be read out of a text. A grouped number (1,23,45,678 or 12,345,678) is ONE number: its pieces ("23", "45")
+// are never numbers of their own, because otherwise "50,00,000" would also contain a "50" and a figure of 50 crore would be
+// "found" in a quote about 5 crore. Outside grouped numbers every run of digits is a number, which is what table rows pasted as
+// comma separated cells ("1201770100895458,90000,NAME") need: there a comma does not mean thousands.
+const GROUPED = /(?<!\d|\d,)(?:\d{1,3}(?:,\d{2})*,\d{3}|\d{1,3}(?:,\d{3})+)(?:\.\d+)?(?!\d)/g;
+export function numberTokens(text) {
+  const out = [];
+  const rest = String(text == null ? '' : text).replace(GROUPED, (m) => { out.push(parseFloat(m.replace(/,/g, ''))); return ' '; });
+  for (const m of rest.match(/\d+(?:\.\d+)?/g) || []) out.push(parseFloat(m));
+  return out.filter((n) => Number.isFinite(n));
+}
 export function quoteNumbers(quote) {
-  const q = String(quote == null ? '' : quote);
-  const out = new Set();
-  for (const m of q.match(/\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?/g) || []) out.add(parseFloat(m.replace(/,/g, '')));
-  for (const m of q.match(/\d+(?:\.\d+)?/g) || []) if (!/^0\d+$/.test(m)) out.add(parseFloat(m)); // not "00" or "05" taken out of 12,05,00,000
-  return [...out].filter((n) => Number.isFinite(n));
+  return [...new Set(numberTokens(quote))];
 }
 // Is the figure inside its quote? Same number; or, for money, the same amount written in another unit (the quote says
 // Rs. 12,05,00,000 where the figure was given in crore); or a total of two or three amounts that are all in the quote.
@@ -170,26 +248,26 @@ const entityKey = (e) => String(e).toLowerCase().replace(/[^a-z0-9&]+/g, ' ').tr
 export function makeVerifier(prep, win) {
   if (prep.mode === 'image') return () => ({ ok: false, reason: 'image_not_checkable' });
   if (prep.mode === 'text') {
-    const nt = norm(win.text || prep.fullText || '');
-    return (page, quote) => (quoteFound(nt, quote) ? { ok: true, page: 1 } : { ok: false, reason: 'quote_not_found' });
+    const idx = pageIndex(win.text || prep.fullText || '');
+    return (page, quote, loose) => (quoteFoundOnPage(idx, quote, loose) ? { ok: true, page: 1 } : { ok: false, reason: 'quote_not_found' });
   }
   if (!prep.textLayer || !prep.pageTexts) return () => ({ ok: false, reason: 'no_text_layer' });
   const cache = new Map();
-  const nt = (p) => {
-    if (!cache.has(p)) cache.set(p, norm(prep.pageTexts[p - 1] || ''));
+  const index = (p) => {
+    if (!cache.has(p)) cache.set(p, pageIndex(prep.pageTexts[p - 1] || ''));
     return cache.get(p);
   };
   const offset = win.from - 1;
-  return (page, quote) => {
+  return (page, quote, loose) => {
     const abs = offset + (Number.isInteger(page) && page > 0 ? page : 1);
     const order = [abs, abs - 1, abs + 1];
     for (let p = win.from; p <= win.to; p++) if (!order.includes(p)) order.push(p);
     let sawText = false;
     for (const p of order) {
       if (p < win.from || p > win.to) continue;
-      const t = nt(p);
-      if (t) sawText = true;
-      if (t && quoteFound(t, quote)) return { ok: true, page: p };
+      const t = index(p);
+      if (t.n) sawText = true;
+      if (t.n && quoteFoundOnPage(t, quote, loose)) return { ok: true, page: p };
     }
     return { ok: false, reason: sawText ? 'quote_not_found' : 'no_text_layer' };
   };
@@ -240,10 +318,17 @@ export function validateAnswer(parsed, { recipe, prep, win }) {
     if (pershare && Math.abs(value) > 1e7) sane = false;
     if (def.kind === 'quantity' && Math.abs(value) > 1e9) sane = false;
     if (!sane) { rejected.push({ why: 'implausible', item: f }); continue; }
-    const v = verify(f.page, f.quote);
+    // XBRL e-forms print a share as a fraction of one ("0.7 Pure" = 70 percent): the figure is stored as a percent either way.
+    const pure = def.kind === 'percent' && /\bpure\b/i.test(String(f.quote || ''));
+    if (pure && value > 0 && value <= 1) value = Math.round(f.value * 100 * 1e6) / 1e6;
+    const v = verify(f.page, f.quote, true);
     let status = 'verified', reason = null, page = absPage(f.page);
     if (!v.ok) { status = 'unverified'; reason = v.reason; }
-    else { page = v.page; if (!valueInQuote(f.value, f.quote, money ? f.unit : undefined)) { status = 'unverified'; reason = 'value_not_in_quote'; } }
+    else {
+      page = v.page;
+      const inQuote = valueInQuote(f.value, f.quote, money ? f.unit : undefined) || (pure && valueInQuote(f.value / 100, f.quote));
+      if (!inQuote) { status = 'unverified'; reason = 'value_not_in_quote'; }
+    }
     facts.push({
       kind: 'fact', key: `${f.metric}|${period}|${entityKey(entity)}|${scope || 'unspecified'}`, metric: f.metric, period, entity, scope: scope || 'unspecified',
       value, unit, rawValue: f.value, rawUnit: f.unit, page, quote: clip(f.quote, 300),

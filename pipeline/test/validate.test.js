@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { loadConfig } from '../lib/config.js';
 import { prepare } from '../lib/convert.js';
 import { RECIPES, buildSchema } from '../lib/recipes.js';
-import { validateAnswer, mergeResults, normDate, normPeriod, scrub, quoteFound, norm, valueInQuote, quoteNumbers, crossCheck } from '../lib/validate.js';
+import { validateAnswer, mergeResults, normDate, normPeriod, scrub, quoteFound, norm, valueInQuote, quoteNumbers, crossCheck, numberTokens, pageIndex, numericQuoteFound, tableQuoteFound } from '../lib/validate.js';
 import { makePdf } from './helpers.js';
 
 const cfg = loadConfig({});
@@ -362,4 +362,81 @@ test('the new checks are used when a fact is validated: unit change, comma table
   assert.equal(by['paid_up_share_capital|old'].status, 'unverified');
   assert.equal(by['paid_up_share_capital|old'].reason, 'value_not_in_quote');
   assert.equal(by['paid_up_share_capital|cut'].status, 'verified', 'a shortened quote is checked piece by piece');
+});
+
+test('pieces of a grouped number are not numbers of their own (50 crore is not "found" in a quote about 5 crore)', () => {
+  const q = 'so that the Authorized Share Capital shall be Rs. 5,00,00,000 (Rupees Five Crore) divided into 50,00,000 (fifty Lacs) Equity Share of Rs 10/- each';
+  assert.ok(!valueInQuote(50, q, 'INR_crore'), 'the 50 of 50,00,000 is not a figure of 50 crore');
+  assert.ok(valueInQuote(5, q, 'INR_crore'), '5,00,00,000 rupees is 5 crore');
+  assert.ok(valueInQuote(50, q, 'INR_lakh'), '50,00,000 rupees is 50 lakh');
+  assert.ok(valueInQuote(1000000, 'paid Rs.10,00,000/- in full'), 'a full stop in front of the number does not break it');
+  assert.deepEqual(quoteNumbers('Rs. 5,00,00,000 and 50,00,000').sort((a, b) => a - b), [5000000, 50000000]);
+  assert.deepEqual(numberTokens('1201770100895458,90000,NAME').sort((a, b) => a - b), [90000, 1201770100895458]);
+  assert.deepEqual(numberTokens('x,12,34,567.5 y').sort(), [1234567.5]);
+  assert.deepEqual(numberTokens('Total 4,50,00,000 4,50,00,000').sort(), [45000000, 45000000]);
+});
+
+test('a quote that is only a number is found when the page holds the same number, written in any way', () => {
+  const idx = pageIndex('Outstanding 9529109.17 as on 31 March. Share capital 4,50,00,000 and 4,500,000 shares. Rate 8.9 and 10');
+  assert.ok(numericQuoteFound(idx, '9529109'), 'the page has decimals the quote left out');
+  assert.ok(numericQuoteFound(idx, '45000000'), 'Indian grouping on the page');
+  assert.ok(numericQuoteFound(idx, 'Rs. 4,500,000/-'));
+  assert.ok(!numericQuoteFound(idx, '9529110'), 'a number that is not there');
+  assert.ok(!numericQuoteFound(idx, '10'), 'fewer than four digits never counts');
+  assert.ok(!numericQuoteFound(idx, '8.9'), 'fewer than four digits never counts');
+  assert.ok(!numericQuoteFound(idx, 'about 9529109'), 'a quote with words is checked the normal way');
+  assert.ok(!numericQuoteFound(pageIndex(''), '9529109'));
+});
+
+test('a table row with its cells in another order is found only when every word and number is close together on the page', () => {
+  const page = pageIndex('List of directors Name Designation DIN Shares held RAHUL GUPTA Director 02585172 3150000 NIDHI GUPTA Director 03354277 1350000 Total 4500000');
+  assert.ok(tableQuoteFound(page, 'RAHUL GUPTA | 02585172 | Director | 3150000'));
+  assert.ok(tableQuoteFound(page, 'Director | NIDHI GUPTA | 1350000 | 03354277'), 'cells in another order');
+  assert.ok(!tableQuoteFound(page, 'RAHUL GUPTA | 02585172 | Director | 3150001'), 'one number is not on the page');
+  assert.ok(!tableQuoteFound(page, 'Total shares of Rahul Gupta director 4500000'), 'a sentence of its own is not a table row (one number only)');
+  const far = pageIndex('RAHUL GUPTA ' + 'filler word '.repeat(200) + ' Director 02585172 3150000');
+  assert.ok(!tableQuoteFound(far, 'RAHUL GUPTA | 02585172 | Director | 3150000'), 'far apart on the page');
+});
+
+test('quotes of both new kinds are used when a fact is validated, in a spreadsheet and in a PDF', async () => {
+  const sheet = await prepare({ kind: 'text', buf: Buffer.from('Lender,Outstanding,Rate\nHDFC,9529109.17,8.9\nIOB,1387926,8.75\n'), name: 'mis.csv' }, cfg);
+  const debt = RECIPES.debt;
+  const f1 = { metric: 'outstanding_amount', scope: 'hdfc', period: '2025-03-31', value: 0.952911, unit: 'INR_crore', page: 1, quote: '9529109', confidence: 'high' };
+  const f2 = { metric: 'outstanding_amount', scope: 'iob', period: '2025-03-31', value: 0.138793, unit: 'INR_crore', page: 1, quote: '1387926', confidence: 'high' };
+  const f3 = { metric: 'outstanding_amount', scope: 'axis', period: '2025-03-31', value: 0.5, unit: 'INR_crore', page: 1, quote: '5000000', confidence: 'high' };
+  const r = validateAnswer({ doc: { ...baseDoc, type: 'other' }, flags: [], records: [], facts: [f1, f2, f3] }, { recipe: debt, prep: sheet, win: sheet.windows[0] });
+  const by = Object.fromEntries(r.facts.map((x) => [x.scope, x]));
+  assert.equal(by.hdfc.status, 'verified');
+  assert.equal(by.iob.status, 'verified');
+  assert.equal(by.axis.status, 'unverified');
+  assert.equal(by.axis.reason, 'quote_not_found');
+
+  const prep = await pdfPrep([['Directors and shareholding', 'Name DIN Designation Shares', 'RAHUL GUPTA 02585172 Director 3150000', 'Paid up capital 4,50,00,000']]);
+  const people = RECIPES.people;
+  const g1 = { metric: 'shares_held', scope: 'rahul gupta', period: '2016-03-31', value: 3150000, unit: 'shares', page: 1, quote: 'RAHUL GUPTA | 02585172 | Director | 3150000', confidence: 'high' };
+  const g2 = { metric: 'shares_held', scope: 'rahul gupta 2', period: '2016-03-31', value: 3150001, unit: 'shares', page: 1, quote: 'RAHUL GUPTA | 02585172 | Director | 3150001', confidence: 'high' };
+  const r2 = validateAnswer({ doc: { ...baseDoc, type: 'shareholding_pattern' }, flags: [], records: [], facts: [g1, g2] }, { recipe: people, prep, win: prep.windows[0] });
+  const by2 = Object.fromEntries(r2.facts.map((x) => [x.scope, x]));
+  assert.equal(by2['rahul gupta'].status, 'verified');
+  assert.equal(by2['rahul gupta 2'].status, 'unverified');
+  // notes and records keep the strict check: a table-row style quote is not enough for them
+  const r3 = validateAnswer({ doc: { ...baseDoc, type: 'shareholding_pattern' }, flags: [], facts: [], records: [],
+    notes: [{ topic: 'other', text: 'Rahul Gupta holds shares as a director', page: 1, quote: 'Director RAHUL GUPTA | 3150000 | 02585172', confidence: 'high' }] }, { recipe: people, prep, win: prep.windows[0] });
+  assert.equal(r3.notes[0].status, 'unverified');
+});
+
+test('a share printed as a fraction ("0.7 Pure" in an XBRL form) is stored as a percent', async () => {
+  const prep = await pdfPrep([['PercentageOfShareholdingInCompany [at 2014-03-31]: 0.7 Pure']]);
+  const people = RECIPES.people;
+  const quote = 'PercentageOfShareholdingInCompany [at 2014-03-31]: 0.7 Pure';
+  const a = { metric: 'holding_percent', scope: 'rahul gupta', period: '2014-03-31', value: 0.7, unit: 'percent', page: 1, quote, confidence: 'high' };
+  const b = { metric: 'holding_percent', scope: 'nidhi gupta', period: '2014-03-31', value: 70, unit: 'percent', page: 1, quote, confidence: 'high' };
+  const c = { metric: 'holding_percent', scope: 'plain', period: '2014-03-31', value: 0.7, unit: 'percent', page: 1, quote: 'PercentageOfShareholdingInCompany [at 2014-03-31]: 0.7', confidence: 'high' };
+  const r = validateAnswer({ doc: { ...baseDoc, type: 'roc_form' }, flags: [], records: [], facts: [a, b, c] }, { recipe: people, prep, win: prep.windows[0] });
+  const by = Object.fromEntries(r.facts.map((x) => [x.scope, x]));
+  assert.equal(by['rahul gupta'].value, 70);
+  assert.equal(by['rahul gupta'].status, 'verified');
+  assert.equal(by['nidhi gupta'].value, 70);
+  assert.equal(by['nidhi gupta'].status, 'verified');
+  assert.equal(by.plain.value, 0.7, 'without the word "Pure" the number is left as printed');
 });

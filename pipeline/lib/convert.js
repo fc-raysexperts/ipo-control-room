@@ -242,11 +242,52 @@ async function prepareLockedPdf(buf, cfg) {
   return prep;
 }
 
+// A file with a ".pdf" name that is really something else (a Word file, a picture, a web page, plain text). It is read as what it is.
+async function prepareDisguised(buf, cfg) {
+  if (!buf || buf.length < 20) return null;
+  const h = buf.subarray(0, 16);
+  const s = h.toString('latin1');
+  const done = (prep, what) => { prep.via = `${what} (the file is not really a PDF)`; return prep; };
+  const asText = async (kind) => {
+    try {
+      const { text, partial } = await extractText(kind, buf, cfg);
+      return text && text.replace(/\s/g, '').length >= 3 ? prepareTextMode(text, partial, cfg) : null;
+    } catch { return null; }
+  };
+  if (h[0] === 0xff && h[1] === 0xd8) return done(await prepareImage(buf, 'x.jpg', cfg), 'picture');
+  if (s.startsWith('\x89PNG')) return done(await prepareImage(buf, 'x.png', cfg), 'picture');
+  if (s.startsWith('PK\x03\x04')) {
+    const p = (await asText('docx')) || (await asText('excel')) || (await asText('pptx'));
+    return p ? done(p, 'text of an Office file') : null;
+  }
+  if (s.startsWith('\xd0\xcf\x11\xe0')) {
+    const p = (await asText('doc')) || (await asText('excel'));
+    return p ? done(p, 'text of an old Office file') : null;
+  }
+  if (s.startsWith('{\\rtf')) {
+    const p = await asText('rtf');
+    return p ? done(p, 'text of an RTF file') : null;
+  }
+  const head = buf.subarray(0, 4096).toString('utf8');
+  const printable = (head.match(/[\x09\x0a\x0d\x20-\x7e\u00a0-\uffff]/g) || []).length / Math.max(1, head.length);
+  if (printable > 0.95) {
+    const raw = buf.toString('utf8');
+    const t = /^\s*<(!doctype|html|\?xml)/i.test(raw) ? htmlToText(raw) : raw;
+    if (t.replace(/\s/g, '').length >= 40) return done(prepareTextMode(t, false, cfg), 'text of a web page or text file');
+  }
+  return null;
+}
+
 async function preparePdf(buf0, cfg) {
   let buf = buf0, inner = null;
   if (!hasPdfHeader(buf0)) {
     inner = unwrapSigned(buf0);
-    if (!inner.length) throw new AppError('The file is not a readable PDF (no PDF header, and no signed form inside it)', 'BAD_PDF');
+    if (!inner.length) {
+      const alt = await prepareDisguised(buf0, cfg);
+      if (alt) return alt;
+      const head = [...buf0.subarray(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join(' ');
+      throw new AppError(`The file is not a readable PDF (no PDF header, and no signed form inside it; ${buf0.length} bytes${buf0.length ? `, starts with ${head}` : ''})`, 'BAD_PDF');
+    }
     const viaForm = await prepareFormData(inner, cfg);
     if (viaForm) { viaForm.via = 'signed form, data layer'; return viaForm; }
     buf = inner[0].data;

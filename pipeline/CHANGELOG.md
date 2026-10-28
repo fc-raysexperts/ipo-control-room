@@ -1,5 +1,16 @@
 # Changelog (data room reader)
 
+## 1.2.4 - 28 Oct 2026
+
+Result of the first full day of reading (725 of 1,950 files, 867 items in the inbox). Only the changed files are in this update; extract it over the project root (version 1.2.3 must already be there).
+
+* **A wrong figure can no longer be "confirmed" by a piece of a number.** The check that a figure is inside its quote used to split a grouped number into pieces, so "50" taken out of 50,00,000 confirmed a share capital of 50 crore in a quote about 5 crore. Grouped numbers (1,23,45,678 and 12,345,678) are now one number. Once, at the next run, every saved figure is checked again from the saved results (no Gemini call): the ones that only passed through such a piece go to the inbox, and the stored figures are rebuilt.
+* **Quotes that are only a number are now found.** A quote shorter than 8 characters could never be found, so every Excel cell quote ("9529109", "1387926") ended in the inbox, and so did any table cell written differently on the page (4,50,00,000 against 45000000). A number-only quote is now found when the page holds the same number, in any writing (at least four digits).
+* **Table rows with their cells in another order are found.** A figure quoted as "RAHUL GUPTA | 02585172 | Director | 3150000" is confirmed when every word and number of the quote is on the page, close together. Only for figures (not notes or records), and only for quotes with at least four different words or numbers, two of them numbers.
+* **XBRL percentages.** A share printed as a fraction ("0.7 Pure") is stored as 70 percent, as the other forms print it.
+* **Files with a .pdf name that are not PDFs** (a Word file, a picture, a web page, plain text) are read as what they are. When a file really cannot be read, the message now says its size and first bytes. The one file that failed in the first day (a Hearing Notice of 31 Oct 2023) is put back in the queue.
+* **One-time re-queue.** Files that have figures parked because their quote was not found, and whose quote has a shape the new checks can find, are read again (about 40 files, about one call each).
+
 ## 1.2.3 - 28 Oct 2026
 
 Result of a full read-through of every module by two independent reviewers and a random-failure stress test, done before the 13:47 run. This update contains everything since version 1.2.0, so one extract covers 1.2.1, 1.2.2 and 1.2.3.

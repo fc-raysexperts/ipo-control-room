@@ -10,7 +10,7 @@ import { RECIPES, METRICS, buildSchema } from './recipes.js';
 import { SYSTEM, userText } from './prompt.js';
 import { GeminiError, parseJsonAnswer } from './gemini.js';
 import { DailyCapReached } from './limiter.js';
-import { validateAnswer, mergeResults, valueInQuote, crossCheck } from './validate.js';
+import { validateAnswer, mergeResults, valueInQuote, crossCheck, couldBeRelaxed } from './validate.js';
 import { Resolver } from './resolve.js';
 import { inboxBreakdown } from './inbox.js';
 import { AppError, md5, log, nextPacificReset, istString } from './util.js';
@@ -249,6 +249,64 @@ export async function recheckParked(store, files) {
   return { fixed, files: touched, requeued: Object.keys(changed).length };
 }
 
+// Version 1.2.4 checks quotes more carefully and more fairly:
+//   - the pieces of a grouped number are no longer numbers of their own ("50" inside 50,00,000 used to confirm a figure of 50 crore);
+//   - a quote that is only a number, or a table row with its cells in another order, can now be found on the page;
+//   - a share printed as a fraction in an XBRL form ("0.7 Pure") is stored as a percent.
+// Once, from the saved results (no Gemini call): figures that were confirmed only through a piece of a grouped number are parked again,
+// figures that now pass are confirmed, and the stored figures are rebuilt. Files that have figures parked because their quote
+// was not found, and whose quote has a shape the new checks can find, are put back in the queue (about one call each).
+export async function recheckStrict(store, files) {
+  const done = (await store.get('migrated')) || {};
+  if (done.strict1) return { demoted: 0, promoted: 0, files: 0, requeued: 0, skipped: true };
+  const retry = !!done.strict1Started; // an earlier attempt stopped half way: its saved results are already corrected, the stored figures may not be
+  if (!retry) await store.set('migrated', { ...done, strict1Started: new Date().toISOString() });
+  const list = Object.values(files).filter((r) => r.status === 'done' && !(r.kind === 'zip' || r.kind === 'rar')).sort(cmp);
+  let demoted = 0, promoted = 0, touched = 0;
+  const changed = {};
+  for (let i = 0; i < list.length; i += 100) {
+    const part = list.slice(i, i + 100);
+    const res = await store.mget(part.map((r) => `res:${r.id}`));
+    for (let j = 0; j < part.length; j++) {
+      const x = res[j], rec = part[j];
+      if (!x || !Array.isArray(x.facts)) continue;
+      let n = 0;
+      for (const f of x.facts) {
+        const def = METRICS[f.metric];
+        if (!def || typeof f.rawValue !== 'number') continue;
+        const q = String(f.quote || '');
+        const pure = def.kind === 'percent' && /\bpure\b/i.test(q);
+        if (pure && f.value > 0 && f.value <= 1 && f.rawValue <= 1) { f.value = Math.round(f.rawValue * 100 * 1e6) / 1e6; n++; }
+        const inQuote = valueInQuote(f.rawValue, q, def.kind === 'money' ? f.rawUnit : undefined) || (pure && valueInQuote(f.rawValue / 100, q));
+        if (f.status === 'verified' && !inQuote && q.length < 290) { f.status = 'unverified'; f.reason = 'value_not_in_quote'; demoted++; n++; } // (a clipped quote may have lost the number: left alone)
+        else if (f.status === 'unverified' && f.reason === 'value_not_in_quote' && inQuote) { f.status = 'verified'; f.reason = null; promoted++; n++; }
+      }
+      if (n) {
+        crossCheck(x.facts);
+        await store.set(`res:${x.id}`, x);
+        touched++;
+      }
+      if (rec.kind !== 'image' && x.facts.some((f) => f.status === 'unverified' && f.reason === 'quote_not_found' && couldBeRelaxed(f.quote))) {
+        changed[rec.id] = { ...rec, status: 'pending', tries: 0, error: null, permanent: false, doneAt: null, calls: 0, counts: null, nWindows: undefined,
+          docType: null, docDate: null, entity: null, title: null, summary: '', readable: undefined, partial: false,
+          note: 'Put back in the queue to check its figures again with the improved quote check (version 1.2.4)' };
+      }
+    }
+  }
+  // Files that failed only because they have a ".pdf" name but are not PDFs are read again (version 1.2.4 can read them as what they are).
+  for (const r of Object.values(files)) {
+    if (r.status === 'failed' && /not a readable PDF/.test(r.error || '')) {
+      changed[r.id] = { ...r, status: 'pending', tries: 0, error: null, permanent: false, note: 'Put back in the queue: a file with a .pdf name that is not a PDF can be read now (version 1.2.4)' };
+    }
+  }
+  // Rebuild first (while every file is still "done"), then put the files back. Their old figures stay until the new reading replaces them.
+  if (demoted || promoted || retry) await rebuild(store);
+  if (Object.keys(changed).length) await store.hset('files', changed);
+  Object.assign(files, changed);
+  await store.set('migrated', { ...((await store.get('migrated')) || {}), strict1: new Date().toISOString(), strict1Demoted: demoted, strict1Promoted: promoted, strict1Requeued: Object.keys(changed).length });
+  return { demoted, promoted, files: touched, requeued: Object.keys(changed).length };
+}
+
 // ---------- the queue ----------
 export async function runQueue(ctx) {
   const { cfg, store, drive, gemini, limiter } = ctx;
@@ -262,6 +320,14 @@ export async function runQueue(ctx) {
       if (rc.fixed || rc.requeued) log(`Checked parked figures again: ${rc.fixed} now confirmed (${rc.files} file(s)); ${rc.requeued} e-form file(s) put back in the queue.`);
     } catch (e) {
       log(`WARNING: the one-time re-check of parked figures failed (${String(e.message || e).slice(0, 200)}); it will be tried again at the next run.`);
+    }
+  }
+  if (!ctx.resolver) {
+    try {
+      const sc = await recheckStrict(store, files);
+      if (sc.demoted || sc.promoted || sc.requeued) log(`Checked saved figures with the improved quote check (version 1.2.4): ${sc.demoted} parked again, ${sc.promoted} now confirmed; ${sc.requeued} file(s) put back in the queue.`);
+    } catch (e) {
+      log(`WARNING: the one-time check of saved figures failed (${String(e.message || e).slice(0, 200)}); it will be tried again at the next run.`);
     }
   }
   const requeued = await requeueFormFiles(store, files);
