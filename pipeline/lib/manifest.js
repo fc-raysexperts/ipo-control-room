@@ -14,6 +14,7 @@ const istDay = (iso) => (iso ? (istIso(iso) || String(iso)).slice(0, 10) : '');
 export function statusWords(r) {
   if (r.status === 'done') {
     if (r.kind === 'zip' || r.kind === 'rar') return 'Archive opened (files inside are listed separately)';
+    if (r.readable === false) return 'Analysis done (nothing readable inside)';
     return r.partial ? 'Analysis done (long file, read in part)' : 'Analysis done';
   }
   if (r.status === 'pending') return r.doneAt ? 'Waiting (edited since last analysis)' : 'Waiting';
@@ -27,12 +28,12 @@ export const COLUMNS = [
   ['no', 'No.'], ['batch', 'Round'], ['status', 'Status'], ['planned', 'Planned day (estimate)'], ['analysedOn', 'Analysed on (IST)'],
   ['folder', 'Folder path'], ['name', 'File name'], ['kind', 'Type'], ['sizeKb', 'Size (KB)'], ['modified', 'Modified in Drive (IST)'],
   ['recipe', 'Read as'], ['calls', 'Gemini calls'], ['docType', 'Document type (as read)'], ['company', 'Company named'],
-  ['docDate', 'Document date'], ['figures', 'Figures found'], ['registers', 'Register entries'], ['notes', 'Notes'], ['flags', 'Flags'],
+  ['docDate', 'Document date'], ['figures', 'Figures found'], ['registers', 'Register entries'], ['notes', 'Notes'], ['flags', 'Flags'], ['inbox', 'Items in inbox'],
   ['summary', 'Summary'], ['remark', 'Remark or error'],
 ];
 
 // files: array of file records from the "files" hash
-export function buildRows(files, { dailyCap = 450 } = {}) {
+export function buildRows(files, { dailyCap = 450, inboxByFile = {} } = {}) {
   const list = [...files].sort((a, b) =>
     ((BATCH_RANK[batchOf(a)] ?? 1) - (BATCH_RANK[batchOf(b)] ?? 1)) || (a.priority - b.priority) || ((a.path + '/' + a.name) < (b.path + '/' + b.name) ? -1 : 1));
   let cum = 0;
@@ -60,22 +61,23 @@ export function buildRows(files, { dailyCap = 450 } = {}) {
       registers: r.status === 'done' ? (c.records ?? '') : '',
       notes: r.status === 'done' ? (c.notes ?? '') : '',
       flags: r.status === 'done' ? (c.flags ?? '') : '',
+      inbox: r.status === 'done' ? (inboxByFile[r.id] || 0) : '',
       summary: r.summary || '',
       remark: r.status === 'failed' ? (r.error || '') : r.status === 'skipped' ? (r.reason || '') : (r.note || ''),
     };
   });
 }
 
-const cell = (v) => {
+export const cell = (v) => {
   const t = String(v ?? '');
   return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
 };
 
 // UTF-8 with a byte-order mark so Excel shows rupee signs and accents correctly.
-export function toCsv(rows) {
-  const out = [COLUMNS.map(([, h]) => cell(h)).join(',')];
-  for (const r of rows) out.push(COLUMNS.map(([k]) => cell(r[k])).join(','));
-  return '﻿' + out.join('\r\n') + '\r\n';
+export function toCsv(rows, columns = COLUMNS) {
+  const out = [columns.map(([, h]) => cell(h)).join(',')];
+  for (const r of rows) out.push(columns.map(([k]) => cell(r[k])).join(','));
+  return '\ufeff' + out.join('\r\n') + '\r\n';
 }
 
 // How many files were analysed on each (IST) day, so progress over the days is visible at a glance.

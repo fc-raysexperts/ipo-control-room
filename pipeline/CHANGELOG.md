@@ -1,5 +1,17 @@
 # Changelog (data room reader)
 
+## 1.2.0 - 27 Oct 2026
+
+Found in the first real run (436 files read, 24 failed, 48 "done" with nothing in them). Replace the files listed in the update.
+
+* **MCA e-forms are now readable.** Forms filed with the Registrar of Companies (MGT-7, AOC-4, Form 23AC, Schedule V, SH-7, PAS-3, MGT-14, CHG-1, SPICe MoA/AoA ...) are "XFA" PDFs: the pages only say "Please wait", and the real data sits in a hidden XML layer. That layer is now read (as `section / field: value` lines), together with the files attached inside the form (the XBRL financial statements of an AOC-4; text of attached PDFs; scanned attachments are named as not read). Quotes are checked against these lines like any other text.
+* **Signed certified copies (`.OCT.pdf`).** These are not PDFs but a digitally signed envelope around a ZIP with the form; they used to fail with "No PDF header found". They are now opened and read the same way.
+* **One-time re-queue.** The first time version 1.2 runs, files that failed with "No PDF header found" and files marked done with no figures, entries or notes and a "placeholder" summary are put back in the queue (still in the first pass). Stored in the key `migrated`; it happens once.
+* **Inbox list.** `inbox.csv` is written with the file register (artifact `file-register`, 30 days): every parked item with the reason in plain words, figure, period, company, value, the page quote, folder and file. The run summary and `status` show the inbox counted by reason. The register has a new column *Items in inbox*.
+* **Honest status.** A file that was read but had nothing readable inside shows *Analysis done (nothing readable inside)*.
+* **Company names.** "Pvt. Ltd." and "Private Limited", and ALL CAPITALS and Title Case, are one spelling; the figure key ignores case, hyphens and full stops (the six group companies are unchanged).
+* Tests: 125 (all earlier ones kept), new ones for e-form data, signed envelopes, attachments, XBRL lines, the re-queue, the inbox list and company names.
+
 ## 1.1.0 - 27 Oct 2026
 
 Order of work, a readable file register, written content, company-aware figures, edits and removals. Replace the files listed in the update; nothing else changes.

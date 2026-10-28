@@ -6,8 +6,8 @@
 //   node bin/ingest.js status         shows where things stand
 //   node bin/ingest.js retry          puts failed files back in the queue
 //   node bin/ingest.js rebuild        re-applies saved results with the current rules (no Gemini)
-//   node bin/ingest.js manifest       writes the file register (CSV, opens in Excel) from the saved state (no Gemini)
-// Options: --limit N (max files this run)  --only REGEX (only matching paths)  --no-discover  --out FILE (manifest)
+//   node bin/ingest.js manifest       writes the file register and the inbox list (CSV, open in Excel) from the saved state (no Gemini)
+// Options: --limit N (max files this run)  --only REGEX (only matching paths)  --no-discover  --out FILE (register)  --inbox-out FILE (inbox list)
 import fs from 'node:fs';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { loadConfig } from '../lib/config.js';
@@ -17,6 +17,7 @@ import { Drive } from '../lib/drive.js';
 import { Gemini, GeminiError, parseJsonAnswer } from '../lib/gemini.js';
 import { discover, runQueue, retryFailed, rebuild, batchOf, FatalError } from '../lib/engine.js';
 import { buildRows, toCsv, progressLines } from '../lib/manifest.js';
+import { INBOX_COLUMNS, inboxRows, inboxBreakdown, inboxCountByFile } from '../lib/inbox.js';
 import { sleep, log, mask, pacificDate, nextPacificReset, istString } from '../lib/util.js';
 
 const args = process.argv.slice(2);
@@ -38,6 +39,7 @@ function printSummary(s) {
     ] : []),
     `Waiting work needs about ${s.pendingCalls} more calls, i.e. about ${s.daysLeft} more day(s) at ${s.dailyCap} a day`,
     `Stored: ${s.factsStored} figures, ${s.recordsStored} register entries, ${s.notesStored ?? 0} notes, ${s.inbox} items in the inbox`,
+    ...(s.inboxByReason && s.inboxByReason.length ? ['Inbox by reason:', ...s.inboxByReason.map((x) => `  ${x.count} x ${x.label}`)] : []),
     ...(s.withdrawn ? [`Withdrawn because the file left Drive: ${s.withdrawn}`] : []),
     `Stopped because: ${s.stopReason}`,
     `Google's quota resets next at ${s.nextQuotaReset}`,
@@ -141,10 +143,16 @@ async function doctor(ctx) {
 async function manifest(ctx) {
   const files = Object.values(await ctx.store.hgetall('files'));
   const out = opt('out') || 'file-register.csv';
-  const rows = buildRows(files, { dailyCap: ctx.cfg.dailyCap });
+  const inbox = (await ctx.store.get('inbox')) || [];
+  const rows = buildRows(files, { dailyCap: ctx.cfg.dailyCap, inboxByFile: inboxCountByFile(inbox) });
   fs.writeFileSync(out, toCsv(rows));
   const by = (k) => rows.reduce((m, r) => ((m[r[k]] = (m[r[k]] || 0) + 1), m), {});
   const lines = [`File register written to ${out}: ${rows.length} rows`, ...Object.entries(by('status')).map(([k, v]) => `  ${k}: ${v}`), 'Analysed per day:', ...progressLines(files).map((x) => `  ${x}`)];
+  const inboxOut = opt('inbox-out');
+  if (inboxOut) {
+    fs.writeFileSync(inboxOut, toCsv(inboxRows(inbox), INBOX_COLUMNS));
+    lines.push(`Inbox list written to ${inboxOut}: ${inbox.length} items`, ...inboxBreakdown(inbox).slice(0, 12).map((x) => `  ${x.count} x ${x.label}`));
+  }
   console.log(lines.join('\n'));
   stepSummary(['## File register', '', ...lines.map((l) => (l.startsWith('  ') ? l : `- ${l}`))]);
   return 0;
@@ -161,6 +169,8 @@ async function status(ctx) {
   console.log(`Calls today (${ctx.limiter.day}): ${ctx.limiter.used} of ${ctx.cfg.dailyCap}`);
   const last = await ctx.store.get('lastrun');
   if (last) printSummary(last);
+  const inbox = (await ctx.store.get('inbox')) || [];
+  if (inbox.length) console.log(`\nInbox: ${inbox.length} items\n` + inboxBreakdown(inbox).slice(0, 12).map((x) => `  ${x.count} x ${x.label}`).join('\n'));
   const failed = files.filter((r) => r.status === 'failed');
   if (failed.length) console.log('\nFailed:\n' + failed.slice(0, 30).map((r) => `  - ${r.path}/${r.name}: ${r.error}`).join('\n'));
   return 0;

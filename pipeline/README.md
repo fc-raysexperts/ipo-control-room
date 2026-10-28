@@ -32,7 +32,9 @@ After every run the job writes `file-register.csv`: one row per file in the Driv
 * **Planned day (estimate)** for waiting files, **Analysed on (IST)** for finished ones;
 * round, folder path, file name, type, size, how it was read, Gemini calls, document type, company named, document date, how many figures / register entries / notes were found, a short summary, and any error.
 
-Where to find it: *Actions > Data room ingest >* the latest run *> Artifacts > file-register*. Open it in Excel. It is kept for 30 days per run, so each day's run shows how far the reading had got that day. The run summary also lists how many files were analysed on each day.
+Next to it the job writes `inbox.csv`: every figure or file it could not settle by itself, with the reason in plain words (quote not found on the page, scanned page, two equal sources disagree, flagged by Gemini ...), the figure, period, company, value, the quote and the file. The register shows how many inbox items each file has.
+
+Where to find them: *Actions > Data room ingest >* the latest run *> Artifacts > file-register* (a ZIP with both files). Open it in Excel. It is kept for 30 days per run, so each day's run shows how far the reading had got that day. The run summary also lists how many files were analysed on each day.
 
 ## Starting a day by hand (only a safety net)
 
@@ -63,7 +65,7 @@ If the dashboard repository is not the one where you put this folder, the files 
 ## Reading the result
 
 * **Each run** shows a summary on its Actions page: calls used today, files done, waiting, failed, skipped, how many days are left, which files were only read in part, and which failed.
-* **Commands** (Actions > Run workflow): `run` (normal), `doctor` (check connections), `status` (where things stand, no Gemini), `discover` (list Drive only), `retry` (put non-permanent failures back), `rebuild` (re-apply saved results with the current rules, no Gemini), `manifest` (only rewrite the file register).
+* **Commands** (Actions > Run workflow): `run` (normal), `doctor` (check connections), `status` (where things stand, no Gemini), `discover` (list Drive only), `retry` (put non-permanent failures back), `rebuild` (re-apply saved results with the current rules, no Gemini), `manifest` (only rewrite the file register and the inbox list; `status` also does this).
 * **Database** (Upstash keys, all start with `rpel:`):
 
   | Key | Content |
@@ -90,6 +92,7 @@ Gemini accepts PDFs, images, plain text and CSV directly. It refuses Word, Excel
 | Excel (.xlsx, .xls) | Every sheet becomes CSV text (hidden sheets are marked). A sheet is cut at 5,000 rows and flagged. |
 | PowerPoint (.pptx) | Slide and note text. (Old .ppt is skipped with a reason.) |
 | RTF, txt, csv, html, json | Read as text. |
+| MCA e-forms (MGT-7, AOC-4, Form 23AC, CHG-1 ...) | The pages of these PDFs only say "Please wait"; the filled-in data is read from the hidden form layer, with the files attached inside (AOC-4: the XBRL financial statements). Certified copies named `.OCT.pdf` are a signed envelope around a ZIP and are opened first. Sent as text, so quotes can be checked. A scanned attachment is named as not read. |
 | ZIP and RAR | Opened; each file inside becomes a file of its own, with its inner path, up to 3 levels deep and 500 entries. The archive itself costs no Gemini call. A password-protected RAR or a damaged archive is reported as failed with the reason. |
 | Google Docs / Slides / Sheets | Exported (PDF / PDF / xlsx) and read as above. |
 | Video, audio, other types | Skipped, with the reason shown in `files`. |

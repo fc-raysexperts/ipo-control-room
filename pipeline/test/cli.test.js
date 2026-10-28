@@ -159,3 +159,29 @@ test('manifest writes the file register as an Excel-friendly CSV, before and aft
     assert.match(fs.readFileSync(w.env.GITHUB_STEP_SUMMARY, 'utf8'), /File register/);
   } finally { await w.close(); }
 });
+
+test('manifest also writes the inbox list (why each item is parked), and the run summary breaks the inbox down by reason', async () => {
+  const w = await world(async () => interactionReply({
+    doc: { type: 'other', matches_expected: true, title: 'x', date: null, parties: [], entity: 'Rays Power Experts Limited', period_covered: null, summary: 'Share capital statement.', readable: true, note: null },
+    facts: [{ metric: 'paid_up_share_capital', scope: null, period: '2026-03-31', value: 10, unit: 'INR_crore', page: 1, quote: 'a line that is not in the file at all, honestly', confidence: 'high', entity: null }],
+    records: [], notes: [], flags: [{ kind: 'deadline', text: 'Filing due on 30 November 2026', page: 1, quote: null }],
+  }));
+  const reg = path.join(w.dir, 'register.csv');
+  const inb = path.join(w.dir, 'inbox.csv');
+  try {
+    const r = await cli(['run'], w.env);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Inbox by reason:\n\s+1 x Figure not confirmed: quote not found on the page/);
+    const m = await cli(['manifest', '--out', reg, '--inbox-out', inb], w.env);
+    assert.equal(m.code, 0, m.out);
+    assert.match(m.out, /Inbox list written to .*inbox\.csv: 2 items/);
+    const csv = fs.readFileSync(inb, 'utf8');
+    assert.equal(csv.charCodeAt(0), 0xfeff);
+    assert.match(csv, /Why it is in the inbox,Figure,Period,Company/);
+    assert.match(csv, /Figure not confirmed: quote not found on the page,paid_up_share_capital,2026-03-31,rpel/);
+    assert.match(csv, /Flagged by Gemini: deadline/);
+    assert.match(fs.readFileSync(reg, 'utf8'), /Items in inbox/);
+    const st = await cli(['status'], w.env);
+    assert.match(st.out, /Inbox: 2 items/);
+  } finally { await w.close(); }
+});

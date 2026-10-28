@@ -7,7 +7,7 @@ import mammoth from 'mammoth';
 import WordExtractor from 'word-extractor';
 import * as XLSX from '@e965/xlsx';
 import { createExtractorFromData } from 'node-unrar-js';
-import { pdfPageCount, slicePdf, pdfPageTexts } from './pdf.js';
+import { pdfPageCount, slicePdf, pdfPageTexts, hasPdfHeader, unwrapSigned, xfaDatasets, xmlToText, embeddedFiles, xbrlToText } from './pdf.js';
 import { AppError } from './util.js';
 
 const IMAGE_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif' };
@@ -162,12 +162,69 @@ export function splitText(text, size, overlap) {
 const PDF_TOKENS_PER_PAGE = 258;
 const PROMPT_TOKENS = 2500; // rules + recipe + schema, rough
 
-async function preparePdf(buf, cfg) {
+// MCA e-forms: the pages only show "Please wait..." while the filled-in data sits in an XML layer (XFA) inside the PDF.
+const XFA_PLACEHOLDER = /please wait|upgrade to the latest version of adobe|may not be able to display this type|adobe reader/i;
+const XFA_HEADER = 'This is the data layer of a form filed with the Registrar of Companies (MCA e-form). Each line reads "section / field: value". ' +
+  'Field-name endings AC, IC, SC and PC usually mean authorised, issued, subscribed and paid-up capital. Read the unit and rounding fields before using any amount.';
+
+// What is attached inside an e-form: XBRL financial statements (as lines) or PDFs (their text layer).
+async function attachmentText(att, cfg) {
+  const head = att.data.subarray(0, 600).toString('utf8');
+  if (/<\?xml|<xbrli?:xbrl|<xbrl/i.test(head)) {
+    const xml = att.data.toString('utf8');
+    let t = xbrlToText(xml);
+    if (t.length > cfg.textWindowChars * 1.5) t = xbrlToText(xml, { dropZeros: true });
+    return t;
+  }
+  if (hasPdfHeader(att.data)) {
+    try {
+      const pages = await pdfPageTexts(att.data);
+      const t = pages.map((x, i) => `[page ${i + 1}] ${x}`).join('\n');
+      return pages.join('').replace(/\s/g, '').length >= 100 ? t.slice(0, 60000) : '(this attachment is a scanned picture with no text, so it was not read)';
+    } catch { return ''; }
+  }
+  return '';
+}
+
+async function prepareFormData(files, cfg) {
+  const parts = [];
+  for (const f of files) {
+    const xml = await xfaDatasets(f.data);
+    let t = xml ? xmlToText(xml) : '';
+    if (t.length > cfg.textWindowChars) t = xmlToText(xml, { dropZeros: true }); // long forms: leave out the all-zero fields
+    const sections = [];
+    if (t.length >= 120 || xml) sections.push(t);
+    for (const att of await embeddedFiles(f.data)) {
+      const at = await attachmentText(att, cfg);
+      if (at) sections.push(`--- attachment inside the form: ${att.name} ---\n${at}`);
+    }
+    const body = sections.filter(Boolean).join('\n\n');
+    if (body.replace(/\s/g, '').length >= 120) parts.push(files.length > 1 ? `=== ${f.name} ===\n${body}` : body);
+  }
+  if (!parts.length) return null;
+  const prep = prepareTextMode(`${XFA_HEADER}\n\n${parts.join('\n\n')}`, false, cfg);
+  prep.via = 'form data layer';
+  return prep;
+}
+
+async function preparePdf(buf0, cfg) {
+  let buf = buf0, inner = null;
+  if (!hasPdfHeader(buf0)) {
+    inner = unwrapSigned(buf0);
+    if (!inner.length) throw new AppError('The file is not a readable PDF (no PDF header, and no signed form inside it)', 'BAD_PDF');
+    const viaForm = await prepareFormData(inner, cfg);
+    if (viaForm) { viaForm.via = 'signed form, data layer'; return viaForm; }
+    buf = inner[0].data;
+  }
   const pages = await pdfPageCount(buf);
   let pageTexts = null;
   try { pageTexts = await pdfPageTexts(buf); } catch { /* quotes will be marked unverifiable */ }
   const chars = pageTexts ? pageTexts.join('').replace(/\s/g, '').length : 0;
   const textLayer = !!pageTexts && chars >= pages * 40;
+  if (!inner && pageTexts && pages <= 4 && chars < 1500 && XFA_PLACEHOLDER.test(pageTexts.join(' '))) {
+    const viaForm = await prepareFormData([{ name: 'form', data: buf }], cfg);
+    if (viaForm) return viaForm;
+  }
   let wins = planPdfWindows(pages, cfg);
   let partial = false, note = null;
   if (wins.length > cfg.maxWindows) {
@@ -185,7 +242,7 @@ async function preparePdf(buf, cfg) {
     return [mk(win.from, mid), mk(mid + 1, win.to)];
   };
   return {
-    mode: 'pdf', pages, pageTexts, textLayer, windows, partial, note, split,
+    mode: 'pdf', pages, pageTexts, textLayer, windows, partial, note, split, via: inner ? 'signed envelope' : null,
     async build(win) {
       const data = whole && win.from === 1 && win.to === pages ? buf : await slicePdf(buf, win.from, win.to);
       if (data.length > cfg.inlineMaxBytes) {

@@ -12,6 +12,7 @@ import { GeminiError, parseJsonAnswer } from './gemini.js';
 import { DailyCapReached } from './limiter.js';
 import { validateAnswer, mergeResults } from './validate.js';
 import { Resolver } from './resolve.js';
+import { inboxBreakdown } from './inbox.js';
 import { AppError, md5, log, nextPacificReset, istString } from './util.js';
 
 export class FatalError extends Error {}
@@ -126,6 +127,31 @@ export async function saveResolver(store, r) {
   }
 }
 
+// ---------- one-time fix-ups ----------
+// Version 1.2 can read MCA e-forms (their data sits in a hidden layer, and certified copies come in a signed envelope).
+// Files that failed on them, or were marked "done" with nothing in them, are put back in the queue once.
+const FORM_FAILED = /No PDF header found|PDF could not be read/i;
+const FORM_EMPTY = /placeholder|please wait|unrendered|unreadable|adobe|viewer|xfa/i;
+export function formFilesToRequeue(files) {
+  return Object.values(files).filter((r) => r.kind === 'pdf' && (
+    (r.status === 'failed' && FORM_FAILED.test(r.error || '')) ||
+    (r.status === 'done' && r.counts && !r.counts.facts && !r.counts.records && !r.counts.notes && (r.readable === false || FORM_EMPTY.test(r.summary || '')))));
+}
+export async function requeueFormFiles(store, files) {
+  const done = (await store.get('migrated')) || {};
+  if (done.formdata1) return 0;
+  const changed = {};
+  for (const r of formFilesToRequeue(files)) {
+    changed[r.id] = { ...r, status: 'pending', tries: 0, error: null, permanent: false, doneAt: null, calls: 0, counts: null, nWindows: undefined,
+      docType: null, docDate: null, entity: null, title: null, summary: '', readable: undefined, partial: false,
+      note: 'Put back in the queue to be read again from the form data layer (version 1.2)' };
+  }
+  if (Object.keys(changed).length) await store.hset('files', changed);
+  Object.assign(files, changed);
+  await store.set('migrated', { ...done, formdata1: new Date().toISOString(), formdata1Files: Object.keys(changed).length });
+  return Object.keys(changed).length;
+}
+
 // ---------- the queue ----------
 export async function runQueue(ctx) {
   const { cfg, store, drive, gemini, limiter } = ctx;
@@ -133,6 +159,8 @@ export async function runQueue(ctx) {
   const sleep = ctx.sleep;
   const deadline = ctx.deadline ?? now() + cfg.runBudgetMinutes * 60000;
   const files = await store.hgetall('files');
+  const requeued = await requeueFormFiles(store, files);
+  if (requeued) log(`Put ${requeued} MCA e-form file(s) back in the queue (they can be read now).`);
   const resolver = ctx.resolver || await loadResolver(store);
   const dirty = {};
   const archiveCache = new Map();
@@ -295,7 +323,7 @@ export async function runQueue(ctx) {
       rejected: merged.rejected.length, ts: new Date().toISOString(),
     });
     rec.status = 'done'; rec.docType = merged.doc.type; rec.doneAt = new Date().toISOString(); rec.error = null;
-    rec.partial = !!prep.partial; rec.note = prep.note; rec.applied = applied;
+    rec.partial = !!prep.partial; rec.note = prep.note || (prep.via ? `Read from the ${prep.via}` : null); rec.readable = merged.doc.readable; rec.applied = applied;
     rec.title = clipText(merged.doc.title, 160); rec.docDate = merged.doc.date || null; rec.entity = merged.doc.entity || null;
     rec.summary = clipText(merged.doc.summary, 450); rec.dropped = false;
     rec.counts = { facts: merged.facts.length, records: merged.records.length, notes: (merged.notes || []).length, flags: merged.flags.length };
@@ -382,7 +410,7 @@ export async function runQueue(ctx) {
     baseline: baselineInfo, phase, withdrawn: stats.dropped,
     pendingByBatch: pending.reduce((m, r) => ((m[batchOf(r)] = (m[batchOf(r)] || 0) + 1), m), {}),
     pendingCalls, daysLeft: Math.ceil(pendingCalls / Math.max(1, cfg.dailyCap)),
-    factsStored: Object.keys(resolver.facts).length, inbox: resolver.inbox.length, notesStored: Object.keys(resolver.notes).length,
+    factsStored: Object.keys(resolver.facts).length, inbox: resolver.inbox.length, inboxByReason: inboxBreakdown(resolver.inbox).slice(0, 12), notesStored: Object.keys(resolver.notes).length,
     recordsStored: Object.values(resolver.records).reduce((a, m) => a + Object.keys(m).length, 0),
     partial: stats.partial, failures: stats.failures.slice(0, 50), nextQuotaReset: istString(nextPacificReset(now())),
   };

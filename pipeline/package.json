@@ -1,6 +1,6 @@
 {
   "name": "rpel-ingest",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "Reads the IPO data room from Google Drive, one file per Gemini call, within the free limits.",

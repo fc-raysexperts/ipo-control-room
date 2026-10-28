@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       command:
-        description: 'What to do (run is the normal one; doctor checks all connections; manifest only rewrites the file register)'
+        description: 'What to do (run is the normal one; doctor checks all connections; manifest or status only rewrite the file register and inbox list, using no Gemini calls)'
         type: choice
         default: run
         options: [run, doctor, status, discover, retry, rebuild, manifest]
@@ -80,12 +80,13 @@ jobs:
           GEMINI_RPM_TARGET: ${{ vars.GEMINI_RPM_TARGET }}
           SKIP_PATHS: ${{ vars.SKIP_PATHS }}
 
-      # The file register: every file in Drive, in work order, with "Analysis done" / "Waiting" and the day it was analysed.
+      # The file register: every file in Drive, in work order, with "Analysis done" / "Waiting" and the day it was analysed,
+      # plus inbox.csv: every figure or file the job could not settle by itself, with the reason.
       # Written after every run (also after a stopped one) and kept as a download on the run page for 30 days.
       - name: File register
         if: always() && inputs.command != 'doctor'
         continue-on-error: true
-        run: node pipeline/bin/ingest.js manifest --out file-register.csv
+        run: node pipeline/bin/ingest.js manifest --out file-register.csv --inbox-out inbox.csv
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -100,5 +101,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: file-register
-          path: file-register.csv
+          path: |
+            file-register.csv
+            inbox.csv
           retention-days: 30

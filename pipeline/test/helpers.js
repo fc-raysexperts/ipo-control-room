@@ -1,6 +1,6 @@
 // Test helpers: sample files, a fake clock, and small mock servers for Google Drive, Gemini and Upstash.
 import http from 'node:http';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFString, StandardFonts } from 'pdf-lib';
 import * as fflate from 'fflate';
 import * as XLSX from '@e965/xlsx';
 
@@ -66,6 +66,42 @@ export function makeZip(entries) {
   for (const [name, data] of Object.entries(entries)) o[name] = new Uint8Array(data);
   return Buffer.from(fflate.zipSync(o));
 }
+
+// An MCA-style e-form: the pages only say "Please wait...", the filled-in data is in the XFA "datasets" part.
+export async function makeXfaPdf(datasetsXml, { attachments = [] } = {}) {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([400, 300]);
+  page.drawText('Please wait...', { x: 20, y: 250, size: 14, font });
+  page.drawText('If this message is not eventually replaced by the proper contents of the document, your PDF viewer may not be able to display this type of document.', { x: 20, y: 230, size: 5, font });
+  const ctx = doc.context;
+  const template = ctx.register(ctx.flateStream(Buffer.from('<template xmlns="http://www.xfa.org/schema/xfa-template/3.0/"/>')));
+  const datasets = ctx.register(ctx.flateStream(Buffer.from(datasetsXml)));
+  const arr = ctx.obj([PDFString.of('template'), template, PDFString.of('datasets'), datasets]);
+  doc.catalog.set(PDFName.of('AcroForm'), ctx.register(ctx.obj({ XFA: arr })));
+  for (const a of attachments) await doc.attach(a.data, a.name, { mimeType: a.mimeType || 'application/octet-stream' });
+  return Buffer.from(await doc.save());
+}
+
+// The certified-copy format of the Registrar of Companies: a digitally signed envelope (DER) around a ZIP with the form.
+export function makeSignedEnvelope(entries) {
+  const der = Buffer.from([0x30, 0x83, 0x0d, 0x9b, 0x33, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02, 0xa0, 0x83, 0x0d, 0x9b, 0x23, 0x30, 0x83, 0x0d, 0x9b, 0x1e, 0x04, 0x83, 0x0d, 0x91, 0x55]);
+  return Buffer.concat([der, makeZip(entries), Buffer.alloc(400, 0x07)]);
+}
+
+export const XBRL_XML = `<?xml version="1.0" encoding="UTF-8"?><xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:in-gaap="http://example/in-gaap" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">` +
+  `<xbrli:context id="D1"><xbrli:entity><xbrli:identifier scheme="s">U40106RJ2011PTC034452</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2014-04-01</xbrli:startDate><xbrli:endDate>2015-03-31</xbrli:endDate></xbrli:period></xbrli:context>` +
+  `<xbrli:context id="I1"><xbrli:entity><xbrli:identifier scheme="s">U40106RJ2011PTC034452</xbrli:identifier><xbrli:segment><xbrldi:explicitMember dimension="in-gaap:Seg">in-gaap:Parent</xbrldi:explicitMember></xbrli:segment></xbrli:entity><xbrli:period><xbrli:instant>2015-03-31</xbrli:instant></xbrli:period></xbrli:context>` +
+  `<in-gaap:RevenueFromOperations contextRef="D1" unitRef="INR" decimals="0">1844618140</in-gaap:RevenueFromOperations>` +
+  `<in-gaap:ReservesAndSurplus contextRef="I1" unitRef="INR" decimals="0">196100866.00</in-gaap:ReservesAndSurplus>` +
+  `<in-gaap:OtherIncome contextRef="D1" unitRef="INR" decimals="0">0</in-gaap:OtherIncome>` +
+  `<in-gaap:DisclosureOfNotesTextBlock contextRef="D1">&lt;div&gt;Long note&lt;/div&gt;</in-gaap:DisclosureOfNotesTextBlock>` +
+  `<in-gaap:NilFact contextRef="D1" xsi:nil="true"/></xbrli:xbrl>`;
+
+export const FORM_XML = `<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><frm:FormMGT7_Dtls xmlns:frm="http://www.mit.gov.in/eGov/BackOffice/schema/Form"><frm:FormMGT7>` +
+  `<frm:strCompanyName>RAYS POWER EXPERTS PRIVATE LIMITED</frm:strCompanyName><frm:finYrFrom>2014-04-01</frm:finYrFrom><frm:finYrTo>2015-03-31</frm:finYrTo>` +
+  `<frm:totNumEquityShareIC>45000000.00000000</frm:totNumEquityShareIC><frm:totAmountPC>45000000.00000000</frm:totAmountPC><frm:strEmpty></frm:strEmpty>` +
+  `<frm:strRemark>Shares &amp; debentures held: see list</frm:strRemark><frm:numPrefShareAC>0</frm:numPrefShareAC></frm:FormMGT7></frm:FormMGT7_Dtls></xfa:data></xfa:datasets>`;
 
 // 1x1 PNG
 export const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');

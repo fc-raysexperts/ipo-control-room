@@ -297,3 +297,17 @@ test('windows of one file: notes are merged without duplicates and summaries are
   assert.equal(m.notes.length, 3);
   assert.match(m.doc.summary, /Part one.*Part two/);
 });
+
+test('company names: one spelling for Pvt. Ltd. / Private Limited and for capitals, and the figure key ignores case and hyphens', async () => {
+  const { canonEntity, tidyCompany } = await import('../lib/validate.js');
+  assert.equal(canonEntity('Purshotam Rays Power Pvt. Ltd.'), 'Purshotam Rays Power Private Limited');
+  assert.equal(canonEntity('PURSHOTAM RAYS POWER PRIVATE LIMITED'), 'Purshotam Rays Power Private Limited');
+  assert.equal(canonEntity('RAYS ROOFTOP SPV PRIVATE LIMITED'), 'Rays Rooftop SPV Private Limited');
+  assert.equal(canonEntity('Cyrun Infra Projects Llp'), 'Cyrun Infra Projects LLP');
+  assert.equal(canonEntity('Rays Power Experts Private Limited'), 'RPEL'); // the six group names are unchanged
+  assert.equal(tidyCompany('Soltown Infra Private Limited'), 'Soltown Infra Private Limited');
+  const run = (entity) => validateAnswer({ doc: { type: 'other', readable: true }, facts: [{ metric: 'paid_up_share_capital', scope: null, period: '2026-03-31', value: 1, unit: 'INR_crore', page: 1, quote: 'Paid up share capital Rs 1 crore', confidence: 'high', entity }], records: [], notes: [], flags: [] },
+    { recipe: RECIPES.corporate, prep: { mode: 'text', fullText: 'Paid up share capital Rs 1 crore' }, win: { from: 1, to: 1, text: 'Paid up share capital Rs 1 crore' } }).facts[0].key;
+  assert.equal(run('CYRUN-INFRA PROJECTS LLP'), run('Cyrun Infra Projects Llp'));
+  assert.equal(run('RPEL'), 'paid_up_share_capital|2026-03-31|rpel|unspecified');
+});

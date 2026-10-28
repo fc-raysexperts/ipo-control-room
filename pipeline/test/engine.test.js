@@ -8,9 +8,10 @@ import { FileStore, RedisStore } from '../lib/store.js';
 import { Limiter } from '../lib/limiter.js';
 import { Drive } from '../lib/drive.js';
 import { Gemini } from '../lib/gemini.js';
-import { discover, runQueue, retryFailed, rebuild, loadResolver, FatalError } from '../lib/engine.js';
+import { discover, runQueue, retryFailed, rebuild, loadResolver, requeueFormFiles, FatalError } from '../lib/engine.js';
+import { INBOX_COLUMNS, inboxRows, inboxBreakdown, inboxCountByFile } from '../lib/inbox.js';
 import { buildRows, toCsv, dailyProgress } from '../lib/manifest.js';
-import { fakeClock, makePdf, makeDocx, makeWorkbook, makeZip, PNG, startMockDrive, startMockGemini, startMockRedis, interactionReply } from './helpers.js';
+import { fakeClock, makePdf, makeDocx, makeWorkbook, makeZip, makeXfaPdf, makeSignedEnvelope, FORM_XML, PNG, startMockDrive, startMockGemini, startMockRedis, interactionReply } from './helpers.js';
 
 const FOLDER = 'application/vnd.google-apps.folder';
 const PDF = 'application/pdf';
@@ -645,4 +646,104 @@ test('an edited file that is still waiting shows that in the register', () => {
   assert.equal(rows[0].status, 'Waiting (edited since last analysis)');
   assert.equal(rows[0].batch, 'Edited later');
   assert.equal(rows[0].planned, 'Day 1');
+});
+
+
+// ---------- version 1.2: MCA e-forms, the one-time re-queue, the inbox list ----------
+const formNodes = async () => [
+  { id: 'F3', name: 'Capital Structure', parent: 'ROOT', mime: FOLDER },
+  { id: 'F3a', name: 'ROC docs', parent: 'F3', mime: FOLDER },
+  { id: 'xfa', name: 'Form MGT-7.pdf', parent: 'F3a', mime: PDF, data: await makeXfaPdf(FORM_XML), modified: '2026-01-01T00:00:00Z' },
+  { id: 'env', name: 'Copy of [16]_[30-Dec-2015]_Form MGT-7-311215.OCT.pdf', parent: 'F3a', mime: PDF, data: makeSignedEnvelope({ 'EFORMDATA/x/Form_MGT-7.pdf': await makeXfaPdf(FORM_XML) }), modified: '2026-01-01T00:00:00Z' },
+];
+const formHandler = (call) => interactionReply(ans(doc('roc_form'), [fact('paid_up_share_capital', null, '2015-03-31', 45000000, 'INR', 1, 'totAmountPC: 45000000')]));
+
+test('MCA e-forms and their signed certified copies are read from the form data layer and their figures are checked against it', async () => {
+  const t = await setup({ nodes: await formNodes(), handler: formHandler });
+  try {
+    const ctx = await t.mkCtx();
+    await disc(ctx);
+    const s = await run(ctx);
+    assert.equal(s.totals.done, 2);
+    assert.equal(s.totals.failed, 0);
+    const files = await t.store.hgetall('files');
+    assert.equal(files.xfa.status, 'done');
+    assert.match(files.xfa.note, /Read from the form data layer/);
+    assert.match(files.env.note, /signed form, data layer/);
+    assert.equal(files.xfa.readable, true);
+    const resolver = await loadResolver(t.store);
+    const f = Object.values(resolver.facts).find((x) => x.metric === 'paid_up_share_capital');
+    assert.equal(f.value, 4.5); // 4,50,00,000 rupees = 4.5 crore
+    assert.equal(f.source.quote, 'totAmountPC: 45000000');
+    assert.equal(f.also.length, 1, 'the second copy of the same figure is recorded as a second source');
+    assert.equal(resolver.inbox.length, 0, 'the quote was found in the form data, so nothing went to the inbox');
+  } finally { await t.close(); }
+});
+
+test('one-time re-queue: files that failed or came back empty because they were e-forms are put back once, others are left alone', async () => {
+  const t = await setup({ nodes: await formNodes(), handler: formHandler });
+  try {
+    await disc(await t.mkCtx());
+    const bad = 'PDF could not be read: Failed to parse PDF document (line:6684 col:627 offset=891704): No PDF header found';
+    const files = await t.store.hgetall('files');
+    await t.store.hset('files', {
+      env: { ...files.env, status: 'failed', permanent: true, error: bad, tries: 3, calls: 0 },
+      xfa: { ...files.xfa, status: 'done', doneAt: '2026-10-27T09:00:00Z', calls: 1, counts: { facts: 0, records: 0, notes: 0, flags: 1 }, summary: 'This document is an unrendered PDF placeholder stating Please wait.' },
+      keep1: { id: 'keep1', name: 'a.pdf', path: 'x', kind: 'pdf', status: 'done', counts: { facts: 0, records: 0, notes: 2, flags: 0 }, summary: 'placeholder text but it has notes' },
+      keep2: { id: 'keep2', name: 'b.pdf', path: 'x', kind: 'pdf', status: 'done', counts: { facts: 0, records: 0, notes: 0, flags: 0 }, summary: 'A board resolution about allotment.' },
+      keep3: { id: 'keep3', name: 'c.pdf', path: 'x', kind: 'pdf', status: 'failed', permanent: true, error: 'PDF is password-protected' },
+    });
+    const all = await t.store.hgetall('files');
+    assert.equal(await requeueFormFiles(t.store, all), 2);
+    assert.equal(all.env.status, 'pending'); assert.equal(all.xfa.status, 'pending');
+    assert.equal(all.env.permanent, false); assert.equal(all.xfa.doneAt, null);
+    for (const k of ['keep1', 'keep2', 'keep3']) assert.notEqual(all[k].status, 'pending');
+    assert.equal(await requeueFormFiles(t.store, all), 0, 'only once');
+    const rows = buildRows(Object.values(all));
+    assert.equal(rows.find((r) => r.name === 'Form MGT-7.pdf').status, 'Waiting');
+    // and the next run reads them
+    const s = await run(await t.mkCtx());
+    assert.equal(s.totals.pending, 0);
+    assert.equal((await t.store.hgetall('files')).env.status, 'done');
+  } finally { await t.close(); }
+});
+
+test('a run that finds old e-form failures re-queues them by itself', async () => {
+  const t = await setup({ nodes: await formNodes(), handler: formHandler });
+  try {
+    await disc(await t.mkCtx());
+    const files = await t.store.hgetall('files');
+    await t.store.hset('files', { env: { ...files.env, status: 'failed', permanent: true, error: 'PDF could not be read: ... No PDF header found', tries: 3 } });
+    const s = await run(await t.mkCtx());
+    assert.equal(s.totals.failed, 0);
+    assert.equal(s.totals.done, 2);
+    assert.ok((await t.store.get('migrated')).formdata1);
+  } finally { await t.close(); }
+});
+
+test('the inbox list explains each item in words, counts them by reason and by file, and opens in Excel', () => {
+  const items = [
+    { id: 'a', kind: 'unverified_fact', key: 'revenue_from_operations|FY2025-26|rpel|standalone', value: 120.5, unit: 'INR_crore', reason: 'quote_not_found', source: { fileId: 'f1', path: 'Financial Information/Audited FS.pdf', name: 'Audited FS.pdf', page: 5, quote: 'Revenue from operations, "12,05"' } },
+    { id: 'b', kind: 'unverified_fact', key: 'net_worth|2026-03-31|rpel|unspecified', value: 40, unit: 'INR_crore', reason: 'quote_not_found', source: { fileId: 'f1', path: 'Financial Information/Audited FS.pdf', name: 'Audited FS.pdf', page: 9, quote: 'Net worth' } },
+    { id: 'c', kind: 'conflict', key: 'total_borrowings|2026-03-31|rpel|standalone', value: 55, unit: 'INR_crore', current: { value: 50 }, reason: 'same-rank sources disagree', source: { fileId: 'f2', path: 'A/B/c.pdf', name: 'c.pdf', page: 2, quote: 'q' } },
+    { id: 'd', kind: 'flag_deadline', value: 'Hearing on 5 Nov 2026', reason: 'deadline', source: { fileId: 'f2', path: 'A/B/c.pdf', name: 'c.pdf' } },
+    { id: 'e', kind: 'unreadable_file', value: 'x', reason: 'roc_form', source: { fileId: 'f3', path: 'A/d.pdf', name: 'd.pdf' } },
+  ];
+  assert.deepEqual(inboxBreakdown(items)[0], { label: 'Figure not confirmed: quote not found on the page', count: 2 });
+  assert.equal(inboxBreakdown(items).length, 4);
+  assert.deepEqual(inboxCountByFile(items), { f1: 2, f2: 2, f3: 1 });
+  const rows = inboxRows(items);
+  const r = rows.find((x) => x.metric === 'total_borrowings');
+  assert.equal(r.why, 'Two equally ranked sources give different numbers');
+  assert.equal(r.current, 50); assert.equal(r.folder, 'A/B'); assert.equal(r.file, 'c.pdf'); assert.equal(r.scope, 'standalone');
+  const csv = toCsv(rows, INBOX_COLUMNS);
+  assert.ok(csv.startsWith('\ufeffWhy it is in the inbox,'));
+  assert.match(csv, /"Revenue from operations, ""12,05"""/);
+  // the file register shows the count per file and says plainly when a "done" file had nothing readable
+  const reg = buildRows([
+    { id: 'f1', name: 'Audited FS.pdf', path: 'F', kind: 'pdf', status: 'done', doneAt: '2026-10-27T10:00:00Z', counts: { facts: 3, records: 0, notes: 0, flags: 0 }, priority: 1 },
+    { id: 'f3', name: 'd.pdf', path: 'A', kind: 'pdf', status: 'done', readable: false, doneAt: '2026-10-27T10:00:00Z', counts: { facts: 0, records: 0, notes: 0, flags: 1 }, priority: 2 },
+  ], { inboxByFile: inboxCountByFile(items) });
+  assert.equal(reg[0].inbox, 2);
+  assert.equal(reg[1].status, 'Analysis done (nothing readable inside)');
 });

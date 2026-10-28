@@ -93,12 +93,24 @@ const ENTITY_ALIASES = [
   [/rpe\s+technologies/i, 'RPE Technologies'],
   [/rays\s+experts\s+foundation/i, 'Rays Experts Foundation'],
 ];
+// One spelling for the common variants: "Pvt. Ltd." / "Private Limited", ALL CAPITALS / Title Case.
+export function tidyCompany(t) {
+  let x = t.replace(/\bpvt\.?\s*\.?\s*ltd\.?/gi, 'Private Limited').replace(/\bpvt\.?\s+limited/gi, 'Private Limited')
+    .replace(/\bltd\b\.?/gi, 'Limited').replace(/\bllp\b\.?/gi, 'LLP').replace(/\s+/g, ' ').trim();
+  if (!/[a-z]/.test(x)) {
+    x = x.toLowerCase().replace(/(^|[\s(-])([a-z])/g, (m, a, b) => a + b.toUpperCase())
+      .replace(/\bLlp\b/g, 'LLP').replace(/\bOpc\b/g, 'OPC').replace(/\bSpv\b/g, 'SPV');
+  }
+  return x;
+}
 export function canonEntity(x) {
   const t = clip(x, 120);
   if (!t) return null;
   for (const [re, name] of ENTITY_ALIASES) if (re.test(t)) return name;
-  return t;
+  return tidyCompany(t);
 }
+// The company part of a figure's key: case, hyphens and full stops do not make a different company.
+const entityKey = (e) => String(e).toLowerCase().replace(/[^a-z0-9&]+/g, ' ').trim();
 
 // ---------- quote verification ----------
 export function makeVerifier(prep, win) {
@@ -179,7 +191,7 @@ export function validateAnswer(parsed, { recipe, prep, win }) {
     if (!v.ok) { status = 'unverified'; reason = v.reason; }
     else { page = v.page; if (!valueInQuote(f.value, f.quote)) { status = 'unverified'; reason = 'value_not_in_quote'; } }
     facts.push({
-      kind: 'fact', key: `${f.metric}|${period}|${entity.toLowerCase()}|${scope || 'unspecified'}`, metric: f.metric, period, entity, scope: scope || 'unspecified',
+      kind: 'fact', key: `${f.metric}|${period}|${entityKey(entity)}|${scope || 'unspecified'}`, metric: f.metric, period, entity, scope: scope || 'unspecified',
       value, unit, rawValue: f.value, rawUnit: f.unit, page, quote: clip(f.quote, 300),
       confidence: ['high', 'medium', 'low'].includes(f.confidence) ? f.confidence : 'low', status, reason,
     });
