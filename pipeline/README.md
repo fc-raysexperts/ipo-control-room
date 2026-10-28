@@ -9,7 +9,7 @@ It never touches the website. The website (Vercel) ignores this folder (`.vercel
 | When (IST) | What |
 |---|---|
 | 13:47 | GitHub starts the job. It lists the Drive folder (no Gemini), queues new or changed files, then sends files to Gemini one at a time, at most 9 new calls a minute (and at most 3 running at the same time), until 450 calls are used. |
-| 01:47 (next night) | A top-up run uses whatever is left of the same quota day (usually nothing). |
+| 16:47, 20:47 and 01:47 (next night) | Backup starts of the same job. GitHub treats start times as best effort and can start a run hours late or skip it, so the day has four slots. A backup start uses only what is left of the same quota day; if the 450 calls are already used it stops by itself after about 30 seconds (about 1 minute of the free GitHub minutes). Each run page shows, under *How this run was started*, when GitHub actually started it. |
 
 Google's free quota day ends at midnight Pacific time (12:30 IST in summer, 13:30 IST in winter). The first run is scheduled after that, so every day starts with a fresh allowance.
 
@@ -38,7 +38,7 @@ Where to find them: *Actions > Data room ingest >* the latest run *> Artifacts >
 
 ## Starting a day by hand (only a safety net)
 
-Nothing needs this; the 13:47 IST run starts by itself. If you want to start a day yourself, for example because a run was missed: *Actions > Data room ingest > Run workflow*, command `run`, leave the two boxes empty, press the green button. It uses the same day counter as the scheduled runs, so a manual run plus a scheduled run can never use more than 450 calls in one Google quota day. Optional boxes: *limit* (stop after this many files) and *only* (only files whose folder path or name contains this text).
+Nothing needs this; the 13:47 IST run starts by itself (if GitHub starts it late, one of the backup slots or the late run itself still covers the day). If you want to start a day yourself, for example because a run was missed: *Actions > Data room ingest > Run workflow*, command `run`, leave the two boxes empty, press the green button. It uses the same day counter as the scheduled runs, so a manual run plus a scheduled run can never use more than 450 calls in one Google quota day. Optional boxes: *limit* (stop after this many files) and *only* (only files whose folder path or name contains this text).
 
 ## One-time setup (about 30 minutes)
 

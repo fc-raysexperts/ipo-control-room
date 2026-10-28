@@ -8,8 +8,13 @@ on:
     # Google's free quota day ends at midnight Pacific time = 12:30 IST (summer) or 13:30 IST (winter).
     # 08:17 UTC = 13:47 IST, so the first run always starts on a fresh quota day.
     - cron: '17 8 * * *'
-    # Top-up run later the same quota day. It only uses what is left of the day's allowance
-    # (the counter is shared through the database), so it can never add up to more than the daily cap.
+    # GitHub treats these times as "best effort": a slot can start hours late, or be skipped on a busy day
+    # (on 28 Oct a run started about 3.5 hours after the nearest slot). So the day has several slots. Every slot shares
+    # the same day counter in the database: a run that finds the day's calls already used stops by itself
+    # after about 30 seconds, so extra slots can never add up to more than the daily cap.
+    # 11:17 / 15:17 / 20:17 UTC = 16:47 / 20:47 / 01:47 IST.
+    - cron: '17 11 * * *'
+    - cron: '17 15 * * *'
     - cron: '17 20 * * *'
   workflow_dispatch:
     inputs:
@@ -43,6 +48,15 @@ jobs:
     timeout-minutes: 175
     steps:
       - uses: actions/checkout@v4
+
+      # Shows on every run page how late GitHub started it, so a delayed slot is visible at a glance.
+      - name: How this run was started
+        run: |
+          {
+            echo "### How this run was started"
+            echo "- Trigger: ${{ github.event_name }} ${{ github.event.schedule }}"
+            echo "- Started at: $(TZ=Asia/Kolkata date '+%d %b %H:%M') IST ($(date -u '+%H:%M') UTC)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/setup-node@v4
         with:
