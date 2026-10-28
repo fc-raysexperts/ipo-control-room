@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { loadConfig } from '../lib/config.js';
 import { prepare } from '../lib/convert.js';
 import { RECIPES, buildSchema } from '../lib/recipes.js';
-import { validateAnswer, mergeResults, normDate, normPeriod, scrub, quoteFound, norm, valueInQuote } from '../lib/validate.js';
+import { validateAnswer, mergeResults, normDate, normPeriod, scrub, quoteFound, norm, valueInQuote, quoteNumbers, crossCheck } from '../lib/validate.js';
 import { makePdf } from './helpers.js';
 
 const cfg = loadConfig({});
@@ -310,4 +310,56 @@ test('company names: one spelling for Pvt. Ltd. / Private Limited and for capita
     { recipe: RECIPES.corporate, prep: { mode: 'text', fullText: 'Paid up share capital Rs 1 crore' }, win: { from: 1, to: 1, text: 'Paid up share capital Rs 1 crore' } }).facts[0].key;
   assert.equal(run('CYRUN-INFRA PROJECTS LLP'), run('Cyrun Infra Projects Llp'));
   assert.equal(run('RPEL'), 'paid_up_share_capital|2026-03-31|rpel|unspecified');
+});
+
+
+// ---------- version 1.2.1: better figure and quote checks ----------
+test('a number inside a comma separated table row is found (the comma is not a thousands mark there)', () => {
+  assert.ok(valueInQuote(90000, '1201770100895458,90000,SURYA PRAKASH GUPTA'));
+  assert.ok(valueInQuote(1201770100895458, '1201770100895458,90000,SURYA PRAKASH GUPTA'));
+  assert.ok(valueInQuote(1205000, 'Rs 12,05,000/- paid'), 'Indian digit grouping still works');
+  assert.ok(valueInQuote(1.75, 'REINA R JAISINGHANI Post Private Placement Capital: 1.75%'));
+  assert.ok(!valueInQuote(89000, 'REINA R JAISINGHANI Post Private Placement Capital: 1.75%'), 'a number that is not there is still not found');
+  assert.ok(quoteNumbers('a,12,34,567.5 and 90000,x').includes(1234567.5));
+  assert.ok(quoteNumbers('a,12,34,567.5 and 90000,x').includes(90000));
+});
+
+test('money may be written in another unit in the quote, or be a total of amounts that are all in the quote', () => {
+  assert.ok(valueInQuote(12.05, 'Share capital Rs. 12,05,00,000', 'INR_crore'), 'crore figure, rupees in the quote');
+  assert.ok(valueInQuote(1205, 'Share capital Rs. 12,05,00,000', 'INR_lakh'), 'lakh figure, rupees in the quote');
+  assert.ok(valueInQuote(4.5, 'Equity 3,00,00,000 Preference 1,50,00,000', 'INR_crore'), 'total of two amounts in the quote');
+  assert.ok(valueInQuote(6, 'A 1,00,00,000 B 2,00,00,000 C 3,00,00,000', 'INR_crore'), 'total of three');
+  assert.ok(!valueInQuote(4.6, 'Equity 3,00,00,000 Preference 1,50,00,000', 'INR_crore'), 'a total that does not add up is refused');
+  assert.ok(!valueInQuote(12.05, 'Share capital Rs. 12,05,00,000'), 'without a money unit only the same number counts');
+  assert.ok(!valueInQuote(45, 'Equity 30 Preference 15', 'INR_crore'), 'small numbers are never added up');
+  assert.ok(!valueInQuote(0, 'nothing here 1,00,00,000', 'INR_crore'));
+});
+
+test('a quote shortened with "..." is found when every piece is on the page in the same order', () => {
+  const page = norm('Total borrowings of the company stood at Rs 55.00 crore as on 31 March 2026 including the working capital limits from the bank');
+  assert.ok(quoteFound(page, 'Total borrowings of the company ... as on 31 March 2026'));
+  assert.ok(quoteFound(page, 'Total borrowings of the company \u2026 as on 31 March 2026'));
+  assert.ok(quoteFound(page, 'Total borrowings of the company stood at Rs 55.00 crore ... including the working capital limits'));
+  assert.ok(!quoteFound(page, 'as on 31 March 2026 ... Total borrowings of the company'), 'pieces in the wrong order');
+  assert.ok(!quoteFound(page, 'Total borrowings of the company ... as on 31 March 2031'), 'one piece is not on the page');
+  assert.ok(!quoteFound(page, 'abc ... def'), 'pieces too short to mean anything');
+  assert.ok(!quoteFound('', 'Total borrowings of the company ... as on 31 March 2026'));
+  // dot leaders in a table of contents still work as before
+  assert.ok(quoteFound(norm('Note 5 ........ 12 Other items'), 'Note 5 ........ 12'));
+});
+
+test('the new checks are used when a fact is validated: unit change, comma table cell and shortened quote', async () => {
+  const prep = await pdfPrep([['Paid up share capital Rs. 12,05,00,000 as per the balance sheet of the company at year end', 'Folio,Shares,Name', '1201770100895458,90000,SURYA PRAKASH GUPTA']]);
+  const rec = RECIPES.corporate;
+  const f1 = { metric: 'paid_up_share_capital', scope: null, period: '2026-03-31', value: 12.05, unit: 'INR_crore', page: 1, quote: 'Paid up share capital Rs. 12,05,00,000', confidence: 'high' };
+  const f2 = { metric: 'shares_held', scope: 'Surya Prakash Gupta', period: '2024-09-30', value: 90000, unit: 'shares', page: 1, quote: '1201770100895458,90000,SURYA PRAKASH GUPTA', confidence: 'high' };
+  const f3 = { metric: 'paid_up_share_capital', scope: 'old', period: '2026-03-31', value: 99, unit: 'INR_crore', page: 1, quote: 'Paid up share capital Rs. 12,05,00,000 as per the balance sheet', confidence: 'high' };
+  const f4 = { metric: 'paid_up_share_capital', scope: 'cut', period: '2026-03-31', value: 12.05, unit: 'INR_crore', page: 1, quote: 'Paid up share capital Rs. 12,05,00,000 ... balance sheet of the company at year end', confidence: 'high' };
+  const r = validateAnswer({ doc: { ...baseDoc, type: 'shareholding_pattern' }, flags: [], records: [], facts: [f1, f2, f3, f4] }, { recipe: rec, prep, win: prep.windows[0] });
+  const by = Object.fromEntries(r.facts.map((x) => [x.metric + '|' + x.scope, x]));
+  assert.equal(by['paid_up_share_capital|unspecified'].status, 'verified');
+  assert.equal(by['shares_held|surya prakash gupta'].status, 'verified');
+  assert.equal(by['paid_up_share_capital|old'].status, 'unverified');
+  assert.equal(by['paid_up_share_capital|old'].reason, 'value_not_in_quote');
+  assert.equal(by['paid_up_share_capital|cut'].status, 'verified', 'a shortened quote is checked piece by piece');
 });

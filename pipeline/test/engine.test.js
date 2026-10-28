@@ -8,7 +8,7 @@ import { FileStore, RedisStore } from '../lib/store.js';
 import { Limiter } from '../lib/limiter.js';
 import { Drive } from '../lib/drive.js';
 import { Gemini } from '../lib/gemini.js';
-import { discover, runQueue, retryFailed, rebuild, loadResolver, requeueFormFiles, FatalError } from '../lib/engine.js';
+import { discover, runQueue, retryFailed, rebuild, loadResolver, requeueFormFiles, recheckParked, requeueLockedFiles, FatalError } from '../lib/engine.js';
 import { INBOX_COLUMNS, inboxRows, inboxBreakdown, inboxCountByFile } from '../lib/inbox.js';
 import { buildRows, toCsv, dailyProgress } from '../lib/manifest.js';
 import { fakeClock, makePdf, makeDocx, makeWorkbook, makeZip, makeXfaPdf, makeSignedEnvelope, FORM_XML, PNG, startMockDrive, startMockGemini, startMockRedis, interactionReply } from './helpers.js';
@@ -701,6 +701,7 @@ test('one-time re-queue: files that failed or came back empty because they were 
     assert.equal(await requeueFormFiles(t.store, all), 0, 'only once');
     const rows = buildRows(Object.values(all));
     assert.equal(rows.find((r) => r.name === 'Form MGT-7.pdf').status, 'Waiting');
+    await t.store.set('migrated', { ...(await t.store.get('migrated')), locked1: 'x' }); // the lock re-queue (1.2.1) is tested separately
     // and the next run reads them
     const s = await run(await t.mkCtx());
     assert.equal(s.totals.pending, 0);
@@ -746,4 +747,187 @@ test('the inbox list explains each item in words, counts them by reason and by f
   ], { inboxByFile: inboxCountByFile(items) });
   assert.equal(reg[0].inbox, 2);
   assert.equal(reg[1].status, 'Analysis done (nothing readable inside)');
+});
+
+
+// ---------- version 1.2.1: the one-time re-check of parked figures ----------
+const recheckNodes = async () => [
+  { id: 'F3', name: 'Capital Structure', parent: 'ROOT', mime: FOLDER },
+  { id: 'sh', name: 'List of shareholders.txt', parent: 'F3', mime: 'text/plain', modified: '2026-01-01T00:00:00Z',
+    data: Buffer.from('Folio,Shares,Name\n1201770100895458,90000,SURYA PRAKASH GUPTA\nPaid up share capital Rs. 12,05,00,000 at year end\nPaid up share capital 99 was typed wrongly here\n') },
+  { id: 'mgt', name: 'Form MGT-7.pdf', parent: 'F3', mime: PDF, modified: '2026-01-01T00:00:00Z', data: await makePdf([['Form MGT-7 annual return. Paid up share capital Rs. 4,50,00,000 at year end.']]) },
+  { id: 'sh7', name: 'Form SH-7.pdf', parent: 'F3', mime: PDF, modified: '2026-01-01T00:00:00Z', data: await makePdf([['Form SH-7 notice. Authorised capital Rs. 5,00,00,000 divided into shares.']]) },
+  { id: 'afs', name: 'Audited FS.pdf', parent: 'F3', mime: PDF, modified: '2026-01-01T00:00:00Z', data: await makePdf([['Audited statements. Net worth Rs. 40.00 crore at year end.']]) },
+];
+function recheckHandler(seen) {
+  return (call) => {
+    seen[call.name] = (seen[call.name] || 0) + 1;
+    if (call.name === 'List of shareholders.txt') {
+      return interactionReply(ans(doc('shareholding_pattern'), [
+        fact('shares_held', 'surya prakash gupta', '2024-09-30', 90000, 'shares', 1, '1201770100895458,90000,SURYA PRAKASH GUPTA'),
+        fact('paid_up_share_capital', null, '2026-03-31', 12.05, 'INR_crore', 1, 'Paid up share capital Rs. 12,05,00,000 at year end'),
+        fact('paid_up_share_capital', 'typo', '2026-03-31', 77, 'INR_crore', 1, 'Paid up share capital 99 was typed wrongly here'),
+      ]));
+    }
+    if (call.name === 'Form MGT-7.pdf') {
+      // first reading quotes something that is not on the page; the second reading (after the re-queue) quotes the page
+      const quote = seen[call.name] === 1 ? 'totAmountPC: 45000000' : 'Paid up share capital Rs. 4,50,00,000 at year end';
+      return interactionReply(ans(doc('roc_form'), [fact('paid_up_share_capital', null, '2026-03-31', 45000000, 'INR', 1, quote)]));
+    }
+    if (call.name === 'Form SH-7.pdf') return interactionReply(ans(doc('roc_form'), [fact('authorised_share_capital', null, '2026-03-31', 5, 'INR_crore', 1, 'Authorised capital Rs. 5,00,00,000 divided into shares')]));
+    return interactionReply(ans(doc('audited_financials'), [fact('net_worth', 'standalone', '2026-03-31', 40, 'INR_crore', 1, 'Net worth: forty crore')]));
+  };
+}
+
+test('version 1.2.1 re-checks parked figures once: confirms what the new check accepts, rebuilds, and re-queues only e-forms with an unfound quote', async () => {
+  const seen = {};
+  const t = await setup({ nodes: await recheckNodes(), handler: recheckHandler(seen) });
+  try {
+    await disc(await t.mkCtx());
+    const s1 = await run(await t.mkCtx());
+    assert.equal(s1.totals.done, 4);
+    // Pretend the figures were parked by the old checker (version 1.2.0 refused them as "number not inside the quote").
+    const files0 = await t.store.hgetall('files');
+    const res = await t.store.get('res:sh');
+    assert.equal(res.facts.length, 3);
+    for (const f of res.facts) if (f.scope !== 'typo') assert.equal(f.status, 'verified', 'the new checker accepts them when they are first read');
+    for (const f of res.facts) if (f.scope !== 'typo') { f.status = 'unverified'; f.reason = 'value_not_in_quote'; }
+    await t.store.set('res:sh', res);
+    await rebuild(t.store);
+    let r0 = await loadResolver(t.store);
+    assert.ok(!Object.values(r0.facts).some((f) => f.metric === 'shares_held'), 'parked, so not stored');
+    await t.store.set('migrated', { formdata1: 'x' }); // as if only version 1.2 had run
+    assert.equal(files0.mgt.status, 'done');
+    // the MGT-7 and the audited statement both have a figure parked for "quote not found"
+    for (const id of ['mgt', 'afs']) {
+      const x = await t.store.get('res:' + id);
+      assert.ok(x.facts.every((f) => f.status === 'verified' || f.reason === 'quote_not_found' || f.reason === 'value_not_in_quote'));
+    }
+    const mgt = await t.store.get('res:mgt');
+    mgt.facts[0].status = 'unverified'; mgt.facts[0].reason = 'quote_not_found';
+    await t.store.set('res:mgt', mgt);
+    const afs = await t.store.get('res:afs');
+    afs.facts[0].status = 'unverified'; afs.facts[0].reason = 'quote_not_found';
+    await t.store.set('res:afs', afs);
+
+    const files = await t.store.hgetall('files');
+    const out = await recheckParked(t.store, files);
+    assert.equal(out.fixed, 2);        // shares_held and the crore/rupee capital; the typed-wrongly one stays parked
+    assert.equal(out.files, 1);
+    assert.equal(out.requeued, 1);     // only Form MGT-7: an e-form with an unfound quote. Not the audited FS, not SH-7.
+    assert.equal(files.mgt.status, 'pending');
+    assert.equal(files.afs.status, 'done'); assert.equal(files.sh7.status, 'done'); assert.equal(files.sh.status, 'done');
+    assert.match(files.mgt.note, /1\.2\.1/);
+    const r1 = await loadResolver(t.store);
+    const shares = Object.values(r1.facts).find((f) => f.metric === 'shares_held');
+    assert.equal(shares.value, 90000);
+    const cap = Object.values(r1.facts).filter((f) => f.metric === 'paid_up_share_capital' && f.source.fileId === 'sh');
+    assert.equal(cap.length, 1); assert.equal(cap[0].value, 12.05);
+    assert.ok(r1.inbox.some((i) => i.reason === 'value_not_in_quote' && i.value === 77), 'the wrong one is still in the inbox');
+    assert.ok(!r1.inbox.some((i) => i.reason === 'value_not_in_quote' && i.value === 90000));
+    const m = await t.store.get('migrated');
+    assert.ok(m.recheck1 && m.formdata1 === 'x'); assert.equal(m.recheck1Fixed, 2); assert.equal(m.recheck1Requeued, 1);
+    // only once
+    const again = await recheckParked(t.store, await t.store.hgetall('files'));
+    assert.equal(again.skipped, true); assert.equal(again.fixed, 0);
+
+    // the next run reads the e-form again (and only that file)
+    const before = { ...seen };
+    const s2 = await run(await t.mkCtx());
+    assert.equal(seen['Form MGT-7.pdf'], before['Form MGT-7.pdf'] + 1);
+    assert.equal(seen['Form SH-7.pdf'], before['Form SH-7.pdf']);
+    assert.equal(seen['Audited FS.pdf'], before['Audited FS.pdf']);
+    assert.equal(s2.totals.pending, 0);
+    const again2 = await t.store.get('res:mgt');
+    assert.equal(again2.facts[0].status, 'verified', 'the second reading found its quote');
+    assert.equal((await t.store.hgetall('files')).mgt.status, 'done');
+  } finally { await t.close(); }
+});
+
+test('version 1.2.1: a run does the re-check by itself at its start, and a half finished attempt is completed by the next one', async () => {
+  const seen = {};
+  const t = await setup({ nodes: await recheckNodes(), handler: recheckHandler(seen) });
+  try {
+    await disc(await t.mkCtx());
+    await run(await t.mkCtx());
+    const res = await t.store.get('res:sh');
+    for (const f of res.facts) if (f.scope !== 'typo') { f.status = 'unverified'; f.reason = 'value_not_in_quote'; }
+    await t.store.set('res:sh', res);
+    await rebuild(t.store);
+    // an earlier attempt corrected the saved results but stopped before rebuilding
+    const fixedRes = await t.store.get('res:sh');
+    for (const f of fixedRes.facts) if (f.scope !== 'typo') { f.status = 'verified'; f.reason = null; }
+    await t.store.set('res:sh', fixedRes);
+    await t.store.set('migrated', { formdata1: 'x', recheck1Started: '2026-10-28T08:00:00Z' });
+    assert.ok(!Object.values((await loadResolver(t.store)).facts).some((f) => f.metric === 'shares_held'));
+    await run(await t.mkCtx());
+    const r = await loadResolver(t.store);
+    assert.ok(Object.values(r.facts).some((f) => f.metric === 'shares_held' && f.value === 90000), 'the rebuild happened');
+    assert.ok((await t.store.get('migrated')).recheck1);
+  } finally { await t.close(); }
+});
+
+test('rebuild keeps the "file too long, only part was read" items in the inbox', async () => {
+  const t = await setup({ nodes: await recheckNodes() });
+  try {
+    await t.store.hset('files', { p1: { id: 'p1', name: 'big.pdf', path: 'X', kind: 'pdf', status: 'done', priority: 1, recipe: 'corporate', batch: 'first' } });
+    await t.store.set('res:p1', { id: 'p1', path: 'X/big.pdf', doc: doc('other'), facts: [], records: [], notes: [], flags: [], partial: true, note: 'Only the first 300 pages were read' });
+    await rebuild(t.store);
+    const r = await loadResolver(t.store);
+    assert.equal(r.inbox.filter((i) => i.kind === 'partial_file').length, 1);
+  } finally { await t.close(); }
+});
+
+
+// ---------- version 1.2.1: PDFs with only an edit/copy lock ----------
+const lockedPdf = (name) => fs.readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
+const lockedNodes = () => [
+  { id: 'F1', name: 'Financial Information', parent: 'ROOT', mime: FOLDER },
+  { id: 'F1a', name: 'ITR Rays', parent: 'F1', mime: FOLDER },
+  { id: 'itr', name: 'Rays Computation.pdf', parent: 'F1a', mime: PDF, data: lockedPdf('locked-owner-rc4.pdf'), modified: '2026-01-01T00:00:00Z' },
+  { id: 'pw', name: 'Needs a password.pdf', parent: 'F1a', mime: PDF, data: lockedPdf('locked-password.pdf'), modified: '2026-01-01T00:00:00Z' },
+];
+const lockedHandler = (call) => interactionReply(ans(doc('tax_return'), [fact('profit_before_tax', 'standalone', 'FY2023-24', 38877951, 'INR', 1, 'Profit as per Profit and Loss account 38877951 rupees')]));
+
+test('a PDF with only an edit/copy lock is read (its figure is checked against its text); one that needs a password fails before any Gemini call', async () => {
+  const calls = [];
+  const t = await setup({ nodes: lockedNodes(), handler: (c) => { calls.push(c.name); return lockedHandler(c); } });
+  try {
+    await disc(await t.mkCtx());
+    const s = await run(await t.mkCtx());
+    const files = await t.store.hgetall('files');
+    assert.equal(files.itr.status, 'done');
+    assert.match(files.itr.note, /edit\/copy lock/);
+    assert.equal(files.pw.status, 'failed');
+    assert.match(files.pw.error, /password-protected/);
+    assert.deepEqual(calls, ['Rays Computation.pdf'], 'the password-protected file cost no Gemini call');
+    const r = await loadResolver(t.store);
+    const f = Object.values(r.facts).find((x) => x.metric === 'profit_before_tax');
+    assert.equal(f.value, 3.887795); // rupees to crore, kept to 6 decimals
+    assert.equal(r.inbox.filter((i) => i.kind === 'unverified_fact').length, 0, 'the quote was found in the text of the locked PDF');
+    assert.equal(s.totals.failed, 1);
+  } finally { await t.close(); }
+});
+
+test('one-time re-queue: PDFs that failed as "password-protected" are put back once so the lock fix can read them', async () => {
+  const t = await setup({ nodes: lockedNodes(), handler: lockedHandler });
+  try {
+    await disc(await t.mkCtx());
+    const files = await t.store.hgetall('files');
+    const bad = { status: 'failed', permanent: true, tries: 1, error: 'PDF is password-protected' };
+    await t.store.hset('files', {
+      itr: { ...files.itr, ...bad },
+      other: { id: 'other', name: 'z.pdf', path: 'x', kind: 'pdf', status: 'failed', permanent: true, error: 'PDF could not be read: Failed to parse PDF document' },
+      docx: { id: 'docx', name: 'q.docx', path: 'x', kind: 'docx', status: 'failed', permanent: true, error: 'file is password-protected' },
+    });
+    const all = await t.store.hgetall('files');
+    assert.equal(await requeueLockedFiles(t.store, all), 1);
+    assert.equal(all.itr.status, 'pending'); assert.equal(all.itr.permanent, false); assert.equal(all.itr.error, null);
+    assert.equal(all.other.status, 'failed'); assert.equal(all.docx.status, 'failed');
+    assert.equal(await requeueLockedFiles(t.store, all), 0, 'only once');
+    assert.equal((await t.store.get('migrated')).locked1Files, 1);
+    const s = await run(await t.mkCtx());
+    assert.equal((await t.store.hgetall('files')).itr.status, 'done');
+    assert.equal(s.totals.done >= 1, true);
+  } finally { await t.close(); }
 });

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { loadConfig } from '../lib/config.js';
 import { prepare } from '../lib/convert.js';
@@ -99,4 +100,24 @@ test('a PDF attachment with text is read, one without text is reported as not re
   const text = prep.windows[0].text;
   assert.match(text, /attachment inside the form: list\.pdf ---\n\[page 1\] Shareholders list: Mr A holds 4,50,000 equity shares/);
   assert.match(text, /attachment inside the form: scan\.pdf ---\n\(this attachment is a scanned picture with no text, so it was not read\)/);
+});
+
+
+// ---------- version 1.2.1: PDFs with only an edit/copy lock ----------
+const fixture = (name) => fs.readFileSync(new URL(`./fixtures/${name}`, import.meta.url));
+
+test('a PDF that only has an edit/copy lock opens without a password and is read as text, whatever its encryption', async () => {
+  for (const name of ['locked-owner-rc4.pdf', 'locked-owner-aes256.pdf']) {
+    const prep = await prepare({ kind: 'pdf', buf: fixture(name), name }, cfg);
+    assert.equal(prep.mode, 'text', name);
+    assert.match(prep.via, /edit\/copy lock/);
+    assert.match(prep.fullText, /--- page 1 ---/);
+    assert.match(prep.fullText, /--- page 2 ---/);
+    assert.match(prep.fullText, /Total income 40058760 rupees for assessment year 2024-25/);
+    assert.equal(prep.windows.length, 1);
+  }
+});
+
+test('a PDF that really asks for a password to open is still refused, and says so', async () => {
+  await assert.rejects(prepare({ kind: 'pdf', buf: fixture('locked-password.pdf'), name: 'x.pdf' }, cfg), (e) => e instanceof AppError && e.code === 'ENCRYPTED' && /password-protected/.test(e.message));
 });

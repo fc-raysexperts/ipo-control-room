@@ -6,11 +6,11 @@
 // Everything is saved as it goes, so a stopped run simply continues next time.
 import { classify, prepare, expandArchive } from './convert.js';
 import { route } from './routes.js';
-import { RECIPES, buildSchema } from './recipes.js';
+import { RECIPES, METRICS, buildSchema } from './recipes.js';
 import { SYSTEM, userText } from './prompt.js';
 import { GeminiError, parseJsonAnswer } from './gemini.js';
 import { DailyCapReached } from './limiter.js';
-import { validateAnswer, mergeResults } from './validate.js';
+import { validateAnswer, mergeResults, valueInQuote, crossCheck } from './validate.js';
 import { Resolver } from './resolve.js';
 import { inboxBreakdown } from './inbox.js';
 import { AppError, md5, log, nextPacificReset, istString } from './util.js';
@@ -152,6 +152,75 @@ export async function requeueFormFiles(store, files) {
   return Object.keys(changed).length;
 }
 
+// Version 1.2.1 reads PDFs that only have an edit/copy lock (they open without a password). Before, every locked PDF failed with
+// "PDF is password-protected". Those failures are put back in the queue once. A PDF that really needs a password fails again at once,
+// before any Gemini call is made, so it costs nothing.
+const LOCKED_FAILED = /password-protected/i;
+export function lockedFilesToRequeue(files) {
+  return Object.values(files).filter((r) => r.kind === 'pdf' && r.status === 'failed' && LOCKED_FAILED.test(r.error || ''));
+}
+export async function requeueLockedFiles(store, files) {
+  const done = (await store.get('migrated')) || {};
+  if (done.locked1) return 0;
+  const changed = {};
+  for (const r of lockedFilesToRequeue(files)) {
+    changed[r.id] = { ...r, status: 'pending', tries: 0, error: null, permanent: false,
+      note: 'Put back in the queue: PDFs that only have an edit/copy lock can be read now (version 1.2.1)' };
+  }
+  if (Object.keys(changed).length) await store.hset('files', changed);
+  Object.assign(files, changed);
+  await store.set('migrated', { ...((await store.get('migrated')) || {}), locked1: new Date().toISOString(), locked1Files: Object.keys(changed).length });
+  return Object.keys(changed).length;
+}
+
+// Version 1.2.1 checks figures better (comma separated table cells, amounts written in another unit, totals of quoted amounts).
+// Once: figures parked because "the number is not inside the quote" are checked again from the saved results (no Gemini call),
+// the stored figures are rebuilt, and e-form / XBRL files that still have figures parked for a quote that could not be found
+// are put back in the queue, because version 1.2 can read their hidden data layer.
+const FORM_NAME = /xbrl|\bmgt[-\s]?\d|\baoc[-\s]?\d|\bsh[-\s]?7\b|\bpas[-\s]?[36]\b|spice|\bchg[-\s]?\d|\.oct\b/i;
+const QUOTE_REASONS = new Set(['quote_not_found', 'no_text_layer']);
+export async function recheckParked(store, files) {
+  const done = (await store.get('migrated')) || {};
+  if (done.recheck1) return { fixed: 0, files: 0, requeued: 0, skipped: true };
+  const list = Object.values(files).filter((r) => r.status === 'done' && !(r.kind === 'zip' || r.kind === 'rar')).sort(cmp);
+  let fixed = 0, touched = 0;
+  const changed = {};
+  const retry = !!done.recheck1Started; // an earlier attempt stopped half way: its saved results are already corrected, the stored figures may not be
+  if (!retry) await store.set('migrated', { ...done, recheck1Started: new Date().toISOString() });
+  for (let i = 0; i < list.length; i += 100) {
+    const part = list.slice(i, i + 100);
+    const res = await store.mget(part.map((r) => `res:${r.id}`));
+    for (let j = 0; j < part.length; j++) {
+      const x = res[j], rec = part[j];
+      if (!x || !Array.isArray(x.facts)) continue;
+      let n = 0;
+      for (const f of x.facts) {
+        if (f.status !== 'unverified' || f.reason !== 'value_not_in_quote' || typeof f.rawValue !== 'number') continue;
+        const def = METRICS[f.metric];
+        if (valueInQuote(f.rawValue, f.quote, def && def.kind === 'money' ? f.rawUnit : undefined)) { f.status = 'verified'; f.reason = null; n++; }
+      }
+      if (n) {
+        crossCheck(x.facts); // a figure that is now confirmed still has to add up with its neighbours
+        await store.set(`res:${x.id}`, x);
+        fixed += n; touched++;
+      }
+      const isForm = rec.kind === 'pdf' && ((x.doc && x.doc.type === 'roc_form') || FORM_NAME.test(rec.name || ''));
+      const parked = [...x.facts, ...(x.records || []), ...(x.notes || [])].some((it) => it.status === 'unverified' && QUOTE_REASONS.has(it.reason));
+      if (isForm && parked) {
+        changed[rec.id] = { ...rec, status: 'pending', tries: 0, error: null, permanent: false, doneAt: null, calls: 0, counts: null, nWindows: undefined,
+          docType: null, docDate: null, entity: null, title: null, summary: '', readable: undefined, partial: false,
+          note: 'Put back in the queue to check its quotes against the form data layer (version 1.2.1)' };
+      }
+    }
+  }
+  // Rebuild first (while every file is still "done"), then put the form files back. Their old figures stay until the new reading replaces them.
+  if (fixed || retry) await rebuild(store);
+  if (Object.keys(changed).length) await store.hset('files', changed);
+  Object.assign(files, changed);
+  await store.set('migrated', { ...((await store.get('migrated')) || {}), recheck1: new Date().toISOString(), recheck1Fixed: fixed, recheck1Files: touched, recheck1Requeued: Object.keys(changed).length });
+  return { fixed, files: touched, requeued: Object.keys(changed).length };
+}
+
 // ---------- the queue ----------
 export async function runQueue(ctx) {
   const { cfg, store, drive, gemini, limiter } = ctx;
@@ -159,8 +228,18 @@ export async function runQueue(ctx) {
   const sleep = ctx.sleep;
   const deadline = ctx.deadline ?? now() + cfg.runBudgetMinutes * 60000;
   const files = await store.hgetall('files');
+  if (!ctx.resolver) {
+    try {
+      const rc = await recheckParked(store, files);
+      if (rc.fixed || rc.requeued) log(`Checked parked figures again: ${rc.fixed} now confirmed (${rc.files} file(s)); ${rc.requeued} e-form file(s) put back in the queue.`);
+    } catch (e) {
+      log(`WARNING: the one-time re-check of parked figures failed (${String(e.message || e).slice(0, 200)}); it will be tried again at the next run.`);
+    }
+  }
   const requeued = await requeueFormFiles(store, files);
   if (requeued) log(`Put ${requeued} MCA e-form file(s) back in the queue (they can be read now).`);
+  const relocked = await requeueLockedFiles(store, files);
+  if (relocked) log(`Put ${relocked} PDF(s) that only have an edit/copy lock back in the queue (they can be read now).`);
   const resolver = ctx.resolver || await loadResolver(store);
   const dirty = {};
   const archiveCache = new Map();
@@ -439,6 +518,7 @@ export async function rebuild(store) {
     res.forEach((x, j) => {
       if (!x) return;
       resolver.applyFile({ doc: x.doc, facts: x.facts, records: x.records, notes: x.notes || [], flags: x.flags }, { fileId: x.id, path: x.path, name: part[j].name });
+      if (x.partial) resolver._inbox({ kind: 'partial_file', value: x.note, reason: 'file too long to read fully in one pass', source: { fileId: x.id, path: x.path, name: part[j].name } });
       n++;
     });
   }

@@ -52,6 +52,18 @@ export async function pdfPageTexts(buf) {
   return out;
 }
 
+// Text of a PDF that only carries an edit/copy/print lock. Such a file opens for everyone without a password (the lock sits in
+// the "owner" password, the "user" password is empty), and pdfjs opens it like any other. Only a file that really asks for a
+// password to open it is refused.
+export async function pdfLockedTexts(buf) {
+  try {
+    return await pdfPageTexts(buf);
+  } catch (e) {
+    if (e && e.name === 'PasswordException') throw new AppError('PDF is password-protected (a password is needed to open it)', 'ENCRYPTED');
+    throw new AppError(`PDF could not be read: ${e && e.message}`, 'BAD_PDF');
+  }
+}
+
 // ---------- MCA e-forms ----------
 // Forms filed with the Registrar of Companies (MGT-7, AOC-4, Form 23AC, CHG-1 ...) are "XFA" PDFs: the pages only say
 // "Please wait... upgrade Adobe Reader", and the real filled-in data sits in an XML layer inside the file.

@@ -7,7 +7,7 @@ import mammoth from 'mammoth';
 import WordExtractor from 'word-extractor';
 import * as XLSX from '@e965/xlsx';
 import { createExtractorFromData } from 'node-unrar-js';
-import { pdfPageCount, slicePdf, pdfPageTexts, hasPdfHeader, unwrapSigned, xfaDatasets, xmlToText, embeddedFiles, xbrlToText } from './pdf.js';
+import { pdfPageCount, slicePdf, pdfPageTexts, pdfLockedTexts, hasPdfHeader, unwrapSigned, xfaDatasets, xmlToText, embeddedFiles, xbrlToText } from './pdf.js';
 import { AppError } from './util.js';
 
 const IMAGE_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif' };
@@ -207,6 +207,21 @@ async function prepareFormData(files, cfg) {
   return prep;
 }
 
+const LOCKED_HEADER = 'This is the text of a PDF that carries an edit/copy lock (it needs no password to open). The pages are marked "--- page N ---"; tables are flattened into lines of text.';
+// pdf-lib refuses every PDF that has an /Encrypt entry, including the common ones where only editing, copying or printing is locked
+// (income tax computations, bank statements, many certificates). Those are read here with pdfjs and sent as text.
+async function prepareLockedPdf(buf, cfg) {
+  const pageTexts = await pdfLockedTexts(buf);
+  const chars = pageTexts.join('').replace(/\s/g, '').length;
+  if (chars < Math.max(40, pageTexts.length * 40)) {
+    throw new AppError('PDF has an edit/copy lock and no text layer (a locked scan), so it cannot be read here', 'ENCRYPTED');
+  }
+  const text = `${LOCKED_HEADER}\n\n${pageTexts.map((t, i) => `--- page ${i + 1} ---\n${t}`).join('\n\n')}`;
+  const prep = prepareTextMode(text, false, cfg);
+  prep.via = 'text of a PDF with an edit/copy lock';
+  return prep;
+}
+
 async function preparePdf(buf0, cfg) {
   let buf = buf0, inner = null;
   if (!hasPdfHeader(buf0)) {
@@ -216,7 +231,11 @@ async function preparePdf(buf0, cfg) {
     if (viaForm) { viaForm.via = 'signed form, data layer'; return viaForm; }
     buf = inner[0].data;
   }
-  const pages = await pdfPageCount(buf);
+  let pages;
+  try { pages = await pdfPageCount(buf); } catch (e) {
+    if (e && e.code === 'ENCRYPTED') return prepareLockedPdf(buf, cfg); // locked against editing or copying, but opens without a password
+    throw e;
+  }
   let pageTexts = null;
   try { pageTexts = await pdfPageTexts(buf); } catch { /* quotes will be marked unverifiable */ }
   const chars = pageTexts ? pageTexts.join('').replace(/\s/g, '').length : 0;

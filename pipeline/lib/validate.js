@@ -11,9 +11,8 @@ const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8,
 export function norm(s) {
   return String(s || '').normalize('NFKC').toLowerCase().replace(/(\d)(st|nd|rd|th)\b/g, '$1').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
-export function quoteFound(normText, quote) {
-  const q = norm(quote);
-  if (q.length < 8 || !normText) return false;
+// One piece of a quote against the normalised page text: the exact words, or (for four words or more) 80% of its word triples.
+function pieceFound(normText, q) {
   if (normText.includes(q)) return true;
   const w = q.split(' ');
   if (w.length < 4) return false;
@@ -24,11 +23,58 @@ export function quoteFound(normText, quote) {
   }
   return total > 0 && hit / total >= 0.8;
 }
-export function valueInQuote(value, quote) {
-  const nums = (String(quote).match(/\d[\d,]*(?:\.\d+)?/g) || []).map((x) => parseFloat(x.replace(/,/g, '')));
+export function quoteFound(normText, quote) {
+  const q = norm(quote);
+  if (!normText) return false;
+  if (q.length >= 8 && pieceFound(normText, q)) return true;
+  // Gemini sometimes shortens a quote with "..." or an ellipsis character in the middle. Every piece must then be on the page,
+  // in the same order, and at least one piece must be long enough to mean something.
+  if (/\.{3,}|\u2026/.test(String(quote || ''))) {
+    const parts = String(quote).split(/\.{3,}|\u2026/).map(norm).filter((x) => x.length >= 4);
+    if (parts.length >= 2 && parts.some((x) => x.length >= 8)) {
+      let from = 0;
+      for (const part of parts) {
+        const at = normText.indexOf(part, from);
+        if (at >= 0) from = at + part.length;
+        else if (normText.includes(part) || !(part.length >= 8 && pieceFound(normText, part))) return false; // out of order, or not there
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+// Every number that can be read out of a quote. Table rows pasted as comma separated cells ("1201770100895458,90000,NAME")
+// are the reason for the second pattern: there, a comma does not mean thousands.
+export function quoteNumbers(quote) {
+  const q = String(quote == null ? '' : quote);
+  const out = new Set();
+  for (const m of q.match(/\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?/g) || []) out.add(parseFloat(m.replace(/,/g, '')));
+  for (const m of q.match(/\d+(?:\.\d+)?/g) || []) if (!/^0\d+$/.test(m)) out.add(parseFloat(m)); // not "00" or "05" taken out of 12,05,00,000
+  return [...out].filter((n) => Number.isFinite(n));
+}
+// Is the figure inside its quote? Same number; or, for money, the same amount written in another unit (the quote says
+// Rs. 12,05,00,000 where the figure was given in crore); or a total of two or three amounts that are all in the quote.
+export function valueInQuote(value, quote, unit) {
+  const nums = quoteNumbers(quote);
   const v = Math.abs(value);
+  const same = (a, b) => Math.abs(a - b) <= Math.max(1e-9, Math.abs(b) * 1e-9);
   const r2 = (x) => Math.round(x * 100) / 100;
-  return nums.some((n) => Math.abs(n - v) <= Math.max(1e-9, v * 1e-9) || r2(n) === r2(v));
+  if (nums.some((n) => same(n, v) || r2(n) === r2(v))) return true;
+  if (unit && unit in TO_CRORE && v > 0) {
+    const vc = v * TO_CRORE[unit];
+    const tol = Math.max(5e-7, vc * 1e-9);
+    for (const f of Object.values(TO_CRORE)) if (nums.some((n) => Math.abs(n * f - vc) <= tol)) return true;
+    const big = nums.filter((n) => n >= 1000).slice(0, 8);
+    for (const f of Object.values(TO_CRORE)) {
+      const t = (s) => Math.abs(s * f - vc) <= tol && vc >= 0.01;
+      for (let i = 0; i < big.length; i++) for (let j = i + 1; j < big.length; j++) {
+        if (t(big[i] + big[j])) return true;
+        for (let k = j + 1; k < big.length; k++) if (t(big[i] + big[j] + big[k])) return true;
+      }
+    }
+  }
+  return false;
 }
 
 // ---------- dates and periods ----------
@@ -189,7 +235,7 @@ export function validateAnswer(parsed, { recipe, prep, win }) {
     const v = verify(f.page, f.quote);
     let status = 'verified', reason = null, page = absPage(f.page);
     if (!v.ok) { status = 'unverified'; reason = v.reason; }
-    else { page = v.page; if (!valueInQuote(f.value, f.quote)) { status = 'unverified'; reason = 'value_not_in_quote'; } }
+    else { page = v.page; if (!valueInQuote(f.value, f.quote, money ? f.unit : undefined)) { status = 'unverified'; reason = 'value_not_in_quote'; } }
     facts.push({
       kind: 'fact', key: `${f.metric}|${period}|${entityKey(entity)}|${scope || 'unspecified'}`, metric: f.metric, period, entity, scope: scope || 'unspecified',
       value, unit, rawValue: f.value, rawUnit: f.unit, page, quote: clip(f.quote, 300),
@@ -253,7 +299,7 @@ export function validateAnswer(parsed, { recipe, prep, win }) {
 }
 
 // Arithmetic checks between numbers of the same period and scope. A mismatch sends them to the inbox.
-function crossCheck(facts) {
+export function crossCheck(facts) {
   const by = new Map();
   const k = (metric, f) => `${metric}|${f.period}|${f.entity}|${f.scope}`;
   for (const f of facts) by.set(k(f.metric, f), f);
