@@ -152,7 +152,15 @@ export function tidyCompany(t) {
 export function canonEntity(x) {
   const t = clip(x, 120);
   if (!t) return null;
-  for (const [re, name] of ENTITY_ALIASES) if (re.test(t)) return name;
+  // "Rays O&M Experts Pvt Ltd (subsidiary of Rays Power Experts Limited)" is the subsidiary, not RPEL: only the name in front of
+  // a bracket or of the words "subsidiary / associate / holding / group" is looked at, and the earliest known name wins.
+  const front = t.replace(/\([^)]*\)/g, ' ').replace(/[,;-]?\s*\b(?:a\s+|an\s+)?(?:wholly[- ]owned\s+)?(?:subsidiary|associate|holding|group)\b.*$/i, ' ').replace(/\s+/g, ' ').trim() || t;
+  let best = null;
+  for (const [re, name] of ENTITY_ALIASES) {
+    const m = re.exec(front);
+    if (m && (best === null || m.index < best.at)) best = { at: m.index, name };
+  }
+  if (best) return best.name;
   return tidyCompany(t);
 }
 // The company part of a figure's key: case, hyphens and full stops do not make a different company.

@@ -1,5 +1,19 @@
 # Changelog (data room reader)
 
+## 1.2.3 - 28 Oct 2026
+
+Result of a full read-through of every module by two independent reviewers and a random-failure stress test, done before the 13:47 run. This update contains everything since version 1.2.0, so one extract covers 1.2.1, 1.2.2 and 1.2.3.
+
+* **Saved results can no longer be wiped by a moved archive.** A ZIP or RAR that was only moved to another folder (same content) used to have the files inside it marked as removed, and their saved results deleted for good. It now keeps them.
+* **Nothing is withdrawn from an incomplete listing.** If a folder cannot be opened (deleted, unshared, a shortcut without access) the rest of the Drive is still listed and the run goes on; before, one such folder stopped the whole listing, twice a day. If any folder failed, or the list is a fifth or more smaller than what is known, no file is treated as removed that time (a warning is printed). A listing that fails altogether no longer stops the queue either (a sign-in problem still does).
+* **Saving no longer drops figures.** The "needs saving" marks are cleared before the write and put back if it fails, so a file that finishes while a save is in progress is never left out. Figures are saved before the file status, a failed save keeps its work for the next try, and one failed save no longer stops all workers.
+* **Spreadsheets.** A sheet that declares a huge range (A1:XFD1048576) but holds a few cells is now read over its real cells only. Before, such a file could keep the run busy for hours without saving anything.
+* **Entity names.** "Rays O&M Experts Pvt Ltd (subsidiary of Rays Power Experts Limited)" and similar are filed under the subsidiary, not under RPEL; the name that comes first wins.
+* **Inbox.** Capacity 5,000 (was 3,000); when full, ordinary items are dropped first and disagreements between sources, unreadable files and part-read files are kept.
+* **inbox.csv / file-register.csv.** Text from documents that starts with = + - or @ is written as plain text (Excel would treat it as a formula). Plain numbers are unchanged.
+* **Settings.** A mistyped GitHub variable ("ten", 0, a negative number) now falls back to the built-in value instead of switching a limit off; a very long "retry after" from Google is treated like the daily limit (the run stops) instead of sleeping for hours; PDF page windows always move forward.
+* Tests: 156.
+
 ## 1.2.2 - 28 Oct 2026
 
 Found by comparing Google AI Studio's rate-limit panel (12 calls and 348K input tokens in the busiest minute, against limits of 15 and 250K) with our own limiter. Google did not refuse anything (the file register shows no rate-limit failures), but we were running closer to the edge than we meant to. Replace the files listed in the update.

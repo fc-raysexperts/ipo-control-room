@@ -187,9 +187,19 @@ async function status(ctx) {
   if (cmd === 'discover' || cmd === 'run') {
     if (!flag('no-discover')) {
       log('Listing the Drive folder...');
-      const d = await discover(ctx);
-      log(`Drive: ${d.total} files in ${d.folders} folders | new ${d.added}, changed ${d.updated}, removed ${d.gone}, re-routed ${d.reset}`);
-      if (d.baseline) log(`First listing: these ${d.total} files form the first pass. They are all analysed first; edits and new files wait until then.`);
+      let d = null;
+      try {
+        d = await discover(ctx);
+      } catch (e) {
+        // Sign-in problems stop the run (nothing could be downloaded either). A temporary listing problem does not: the files
+        // already in the queue are still worked on.
+        if (cmd === 'discover' || e.code === 'AUTH' || e.code === 'NO_CREDENTIALS') throw e;
+        log(`WARNING: the Drive folder could not be listed (${String(e.message || e).slice(0, 200)}). Carrying on with the files already in the queue.`);
+      }
+      if (d) {
+        log(`Drive: ${d.total} files in ${d.folders} folders | new ${d.added}, changed ${d.updated}, removed ${d.gone}, re-routed ${d.reset}`);
+        if (d.baseline) log(`First listing: these ${d.total} files form the first pass. They are all analysed first; edits and new files wait until then.`);
+      }
     }
     if (cmd === 'discover') return;
     if (!ctx.cfg.geminiKey) throw new Error('GEMINI_API_KEY is not set');

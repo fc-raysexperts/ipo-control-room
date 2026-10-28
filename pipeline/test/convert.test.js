@@ -186,3 +186,10 @@ test('RAR: files inside a (hand-built, RAR5) archive are listed with their inner
   assert.deepEqual(out.map((o) => o.path), ['docs/note.txt', 'two.txt']);
   assert.match(out[0].data.toString(), /Share capital Rs 10 crore/);
 });
+
+test('page windows always move forward, even with a silly overlap setting', () => {
+  const w = planPdfWindows(400, { wholeFileMaxPages: 150, windowPages: 10, overlapPages: 12 });
+  assert.ok(w.length > 1 && w.length <= 400, `${w.length} windows`);
+  for (let i = 1; i < w.length; i++) assert.ok(w[i].from > w[i - 1].from, 'each window starts later than the one before');
+  assert.equal(w.at(-1).to, 400);
+});

@@ -79,11 +79,25 @@ export async function discover(ctx) {
       if (rec !== old) { changed[f.id] = rec; c.reset++; }
     }
   }
-  for (const [id, rec] of Object.entries(existing)) {
-    if (!rec.parent && !seen.has(id) && rec.status !== 'gone') { changed[id] = { ...rec, status: 'gone', prevStatus: rec.status, dropped: false, goneAt: stamp }; c.gone++; }
+  // Files that are missing from the listing are withdrawn (their figures are taken out) - but not when the listing looks
+  // incomplete: a folder that could not be opened, or a list that suddenly shrank by a fifth or more (a sharing problem,
+  // a folder moved out for a moment). Withdrawing deletes saved results and costs a whole day of calls to read them again.
+  const known = Object.values(existing).filter((r) => !r.parent && r.status !== 'gone').length;
+  const incomplete = listing.incomplete || [];
+  const shrunk = known >= 20 && listing.files.length < known * 0.8;
+  c.incomplete = incomplete.length;
+  if (incomplete.length) log(`WARNING: ${incomplete.length} folder(s) could not be opened, so no file is treated as removed this time: ${incomplete.slice(0, 3).join('; ')}`);
+  if (shrunk) log(`WARNING: the listing has ${listing.files.length} files but ${known} are known; no file is treated as removed this time (if files really were removed, the next listing will confirm it only when it is no longer this much smaller).`);
+  if (!incomplete.length && !shrunk) {
+    for (const [id, rec] of Object.entries(existing)) {
+      if (!rec.parent && !seen.has(id) && rec.status !== 'gone') { changed[id] = { ...rec, status: 'gone', prevStatus: rec.status, dropped: false, goneAt: stamp }; c.gone++; }
+    }
   }
-  // children of archives whose archive changed or disappeared are re-created when the archive is opened again
-  const reopened = new Set(Object.values(changed).filter((r) => r.kind === 'zip' || r.kind === 'rar').map((r) => r.id));
+  // children of archives whose archive changed or disappeared are re-created when the archive is opened again.
+  // An archive that was only moved or re-routed (same content, still done) keeps its children.
+  const reopened = new Set(Object.values(changed)
+    .filter((r) => (r.kind === 'zip' || r.kind === 'rar') && !(existing[r.id] && existing[r.id].status === 'done' && r.status === 'done' && existing[r.id].fp === r.fp))
+    .map((r) => r.id));
   for (const [id, rec] of Object.entries(existing)) {
     if (rec.parent && reopened.has(rec.parent) && rec.status !== 'gone') changed[id] = { ...rec, status: 'gone', prevStatus: rec.status, dropped: false, goneAt: stamp };
   }
@@ -110,20 +124,34 @@ export async function loadResolver(store) {
   return new Resolver({ facts: facts || {}, inbox: inbox || [], records, notes });
 }
 export async function saveResolver(store, r) {
-  if (r.dirty.facts) { await store.set('facts', r.facts); r.dirty.facts = false; }
-  if (r.dirty.inbox) { await store.set('inbox', r.inbox); r.dirty.inbox = false; }
+  // The "needs saving" flags are cleared before writing (the value is captured at that moment) and put back if the write fails,
+  // so a file that finishes while a save is in progress is never left out of the next save.
+  if (r.dirty.facts) {
+    r.dirty.facts = false;
+    try { await store.set('facts', r.facts); } catch (e) { r.dirty.facts = true; throw e; }
+  }
+  if (r.dirty.inbox) {
+    r.dirty.inbox = false;
+    try { await store.set('inbox', r.inbox); } catch (e) { r.dirty.inbox = true; throw e; }
+  }
   if (r.dirty.records.size) {
-    for (const t of r.dirty.records) await store.set(`rec:${t}`, r.records[t]);
-    await store.set('rec_types', Object.keys(r.records));
+    const types = [...r.dirty.records];
     r.dirty.records.clear();
+    try {
+      for (const t of types) await store.set(`rec:${t}`, r.records[t]);
+      await store.set('rec_types', Object.keys(r.records));
+    } catch (e) { types.forEach((t) => r.dirty.records.add(t)); throw e; }
   }
   if (r.dirty.notes.size) {
-    for (const c of r.dirty.notes) {
-      const part = {};
-      for (const [id, n] of Object.entries(r.notes)) if (id[0] === c) part[id] = n;
-      await store.set(`notes:${c}`, part);
-    }
+    const shards = [...r.dirty.notes];
     r.dirty.notes.clear();
+    try {
+      for (const c of shards) {
+        const part = {};
+        for (const [id, n] of Object.entries(r.notes)) if (id[0] === c) part[id] = n;
+        await store.set(`notes:${c}`, part);
+      }
+    } catch (e) { shards.forEach((c) => r.dirty.notes.add(c)); throw e; }
   }
 }
 
@@ -270,11 +298,18 @@ export async function runQueue(ctx) {
   };
   const touch = (rec) => { dirty[rec.id] = rec; files[rec.id] = rec; };
   const flush = () => {
-    flushChain = flushChain.then(async () => {
+    // The figures are saved first and the file status after them: if something fails in between, a file may be read again
+    // (some calls wasted), but it can never be marked done without its figures.
+    flushChain = flushChain.catch(() => {}).then(async () => {
       const snap = { ...dirty };
       for (const k of Object.keys(snap)) delete dirty[k];
-      if (Object.keys(snap).length) await store.hset('files', snap);
-      await saveResolver(store, resolver);
+      try {
+        await saveResolver(store, resolver);
+        if (Object.keys(snap).length) await store.hset('files', snap);
+      } catch (e) {
+        for (const [k, v] of Object.entries(snap)) if (!(k in dirty)) dirty[k] = v; // keep it for the next try
+        throw e;
+      }
     });
     return flushChain;
   };
@@ -351,7 +386,11 @@ export async function runQueue(ctx) {
         if (e.kind === 'rate_day') { limiter.markExhausted(); throw new DailyCapReached(`Google says today's quota is used: ${e.message}`); }
         if (e.kind === 'rate_minute') {
           // Google says we are too fast: ALL workers wait (not just this one), and the rest of the run goes slower and lighter
-          limiter.backoff(Math.max(e.retryAfterMs || 0, 20000 * attempt));
+          const pause = Math.max(e.retryAfterMs || 0, 20000 * attempt);
+          // A per-minute limit never needs more than a minute or two. If Google asks for longer than 5 minutes it is really a
+          // bigger (daily) limit: stop for today instead of letting every worker sleep until the job is cancelled.
+          if (pause > 300000) { limiter.markExhausted(); throw new DailyCapReached(`Google asks us to wait ${Math.round(pause / 60000)} minutes: ${e.message}`); }
+          limiter.backoff(pause);
           limiter.slowDown();
           continue;
         }
@@ -463,7 +502,9 @@ export async function runQueue(ctx) {
         } else { fail(rec, e, false); log(`FAIL  ${rec.path}/${rec.name}: ${e.message}`); }
       }
       touch(rec);
-      if (Object.keys(dirty).length >= 10) await flush();
+      if (Object.keys(dirty).length >= 10) {
+        try { await flush(); } catch (e) { log(`WARNING: progress could not be saved just now (${String(e.message || e).slice(0, 160)}); it will be tried again with the next batch.`); }
+      }
     }
   }
 

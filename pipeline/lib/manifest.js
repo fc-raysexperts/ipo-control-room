@@ -69,7 +69,10 @@ export function buildRows(files, { dailyCap = 450, inboxByFile = {} } = {}) {
 }
 
 export const cell = (v) => {
-  const t = String(v ?? '');
+  let t = String(v ?? '');
+  // Text from documents that starts with = + - @ would be run as a formula by Excel (showing #NAME? or worse). A plain number
+  // such as -12.5 or +3 is left alone; anything else gets a leading apostrophe, which Excel shows as ordinary text.
+  if (/^[=+\-@\t\r]/.test(t) && !/^[+-]?\d[\d,]*(\.\d+)?$/.test(t)) t = `'${t}`;
   return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
 };
 

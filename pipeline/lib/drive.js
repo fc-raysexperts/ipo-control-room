@@ -92,12 +92,22 @@ export class Drive {
     const files = [];
     const seenFolders = new Set([rootId]);
     const seenFiles = new Set();
+    const incomplete = [];
     let queue = [{ id: rootId, path: '' }];
     let folders = 0;
     while (queue.length) {
       const next = [];
       await pool(queue, concurrency, async (f) => {
-        const kids = await this.listChildren(f.id);
+        let kids;
+        try {
+          kids = await this.listChildren(f.id);
+        } catch (e) {
+          // A folder that cannot be opened (deleted, unshared, shortcut to somewhere without access) must not stop the whole listing.
+          // The root folder and sign-in problems are still fatal: without them nothing can be listed at all.
+          if (f.id === rootId || e.code === 'AUTH' || e.code === 'NO_CREDENTIALS') throw e;
+          incomplete.push(`${f.path || '(top)'}: ${String(e.message || e).slice(0, 120)}`);
+          return;
+        }
         folders++;
         for (const k of kids) {
           const p = f.path ? `${f.path}/${k.name}` : k.name;
@@ -129,7 +139,7 @@ export class Drive {
       });
       queue = next;
     }
-    return { files, folders };
+    return { files, folders, incomplete };
   }
 
   // Returns { buf, mime, name } (Google-native files are exported first).

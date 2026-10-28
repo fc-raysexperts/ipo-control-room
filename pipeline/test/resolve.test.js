@@ -109,8 +109,8 @@ test('state round-trips: a new Resolver built from saved state behaves the same'
 
 test('the inbox is capped', () => {
   const r = new Resolver();
-  for (let i = 0; i < 3100; i++) r.applyFact(F({ status: 'unverified', reason: 'x', value: i }), src('f' + i), RANK.earlier);
-  assert.equal(r.inbox.length, 3000);
+  for (let i = 0; i < 5100; i++) r.applyFact(F({ status: 'unverified', reason: 'x', value: i }), src('f' + i), RANK.earlier);
+  assert.equal(r.inbox.length, 5000);
 });
 
 const NOTE = (o = {}) => ({ kind: 'note', id: 'a1b2c3d4e5f60718', topic: 'borrowings_and_security', text: 'The company may not create a charge without lender consent.', page: 2, quote: 'shall not create any charge', confidence: 'high', status: 'verified', reason: null, ...o });

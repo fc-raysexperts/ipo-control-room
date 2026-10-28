@@ -21,7 +21,7 @@ export function docRank(docType) {
   return RANK.earlier;
 }
 
-const INBOX_MAX = 3000;
+const INBOX_MAX = 5000;
 const SOURCES_MAX = 8;
 
 // -1 / 0 / 1 comparing two document dates (YYYY, YYYY-MM or YYYY-MM-DD) at the precision both have; 0 = cannot tell.
@@ -49,8 +49,15 @@ export class Resolver {
     this.inboxIds.add(id);
     this.inbox.push({ id, ts: new Date().toISOString(), ...item });
     if (this.inbox.length > INBOX_MAX) {
-      const cut = this.inbox.splice(0, this.inbox.length - INBOX_MAX);
-      for (const c of cut) this.inboxIds.delete(c.id);
+      // The oldest ordinary items go first; disagreements between sources, unreadable files and part-read files are kept.
+      let over = this.inbox.length - INBOX_MAX;
+      const keep = (i) => i.kind === 'conflict' || i.kind === 'unreadable_file' || i.kind === 'unexpected_kind' || i.kind === 'partial_file';
+      const next = [];
+      for (const it of this.inbox) {
+        if (over > 0 && !keep(it)) { this.inboxIds.delete(it.id); over--; } else next.push(it);
+      }
+      this.inbox = next;
+      if (over > 0) { for (const c of this.inbox.splice(0, over)) this.inboxIds.delete(c.id); }
     }
     this.dirty.inbox = true;
     return true;

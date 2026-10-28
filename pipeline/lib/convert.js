@@ -86,6 +86,21 @@ function pptxToText(buf) {
   return parts.join('\n\n');
 }
 
+// A sheet can declare a range of A1:XFD1048576 (17 billion cells) while holding a few hundred cells; reading the declared
+// range would run for hours. Only the range that really holds cells is read.
+function usedRange(ws) {
+  let r1 = Infinity, c1 = Infinity, r2 = -1, c2 = -1;
+  for (const k in ws) {
+    if (k.charCodeAt(0) === 33) continue; // '!' = sheet settings
+    const a = XLSX.utils.decode_cell(k);
+    if (a.r < r1) r1 = a.r;
+    if (a.c < c1) c1 = a.c;
+    if (a.r > r2) r2 = a.r;
+    if (a.c > c2) c2 = a.c;
+  }
+  return r2 < 0 ? null : { s: { r: r1, c: c1 }, e: { r: r2, c: c2 } };
+}
+
 function excelToText(buf, cfg) {
   const wb = XLSX.read(buf, { type: 'buffer', cellDates: true });
   const out = [];
@@ -93,6 +108,9 @@ function excelToText(buf, cfg) {
   wb.SheetNames.forEach((sn, i) => {
     const ws = wb.Sheets[sn];
     if (!ws || !ws['!ref']) return;
+    const used = usedRange(ws);
+    if (!used) return;
+    ws['!ref'] = XLSX.utils.encode_range(used);
     const hidden = wb.Workbook && wb.Workbook.Sheets && wb.Workbook.Sheets[i] && wb.Workbook.Sheets[i].Hidden ? ' (hidden sheet)' : '';
     const lines = XLSX.utils.sheet_to_csv(ws, { blankrows: false }).split('\n').filter((l) => l.replace(/,/g, '').trim() !== '');
     if (!lines.length) return;
@@ -137,7 +155,7 @@ export function planPdfWindows(pages, cfg) {
     const to = Math.min(pages, s + cfg.windowPages - 1);
     out.push({ from: s, to });
     if (to >= pages) break;
-    s = to - cfg.overlapPages + 1;
+    s = Math.max(s + 1, to - cfg.overlapPages + 1); // always moves forward, even if someone sets the overlap larger than the window
   }
   return out;
 }

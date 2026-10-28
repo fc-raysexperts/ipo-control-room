@@ -329,6 +329,24 @@ test('a "too many requests" answer from Google pauses the run, repeats the call,
   } finally { await t.close(); }
 });
 
+test('a "too many requests" answer that asks for a very long wait is treated like the daily limit: the run stops and the file stays queued', async () => {
+  const nodes = textTree(['a.txt', 'b.txt']);
+  const handler = (call) => (call.name === 'a.txt'
+    ? { status: 429, json: { error: { message: 'Quota exceeded. Please retry in 7200s.' } } }
+    : interactionReply(ans(doc('other'))));
+  const t = await setup({ nodes, handler });
+  try {
+    await disc(await t.mkCtx());
+    const started = t.clock.now();
+    const s = await run(await t.mkCtx({ concurrency: 1 }));
+    const files = await t.store.hgetall('files');
+    assert.equal(files.t0.status, 'pending');
+    assert.equal(files.t1.status, 'pending');
+    assert.match(s.stopReason, /wait 120 minutes/);
+    assert.ok(t.clock.now() - started < 300000, 'must not sleep for hours');
+  } finally { await t.close(); }
+});
+
 test('the run summary carries a pace check: busiest minute and how far the token estimate had to be corrected', async () => {
   const nodes = textTree(['a.txt', 'b.txt', 'c.txt']);
   // every answer says it really used 60,000 input tokens, far more than our estimate for a short text file
