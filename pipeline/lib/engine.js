@@ -10,7 +10,9 @@ import { RECIPES, METRICS, buildSchema } from './recipes.js';
 import { SYSTEM, userText } from './prompt.js';
 import { GeminiError, parseJsonAnswer } from './gemini.js';
 import { DailyCapReached } from './limiter.js';
-import { validateAnswer, mergeResults, valueInQuote, crossCheck, couldBeRelaxed } from './validate.js';
+import { validateAnswer, mergeResults, valueInQuote, crossCheck, couldBeRelaxed, pageIndex, quoteFoundOnPage, ocrQuoteFound } from './validate.js';
+import { pdfPageTexts, pdfPageCount, hasPdfHeader, unwrapSigned } from './pdf.js';
+import { ocrTools, ocrPdfPages, ocrImage } from './ocr.js';
 import { Resolver } from './resolve.js';
 import { inboxBreakdown } from './inbox.js';
 import { AppError, md5, log, nextPacificReset, istString } from './util.js';
@@ -307,12 +309,154 @@ export async function recheckStrict(store, files) {
   return { demoted, promoted, files: touched, requeued: Object.keys(changed).length };
 }
 
+// ---------- scanned pages: the free OCR check (version 1.2.5) ----------
+// A figure read from a scanned page cannot be checked against a text layer (there is none), so it used to wait in the inbox.
+// Now the page is read by OCR (tesseract, free, on the GitHub machine, no Gemini call) and the quote is looked for in that text.
+// Found: the figure is confirmed (and marked as confirmed by OCR). Not found: it stays in the inbox, with a clearer reason.
+// This runs at the end of every run, and alone with the "ocr" command. It works from the saved results (res:<id>), re-applies
+// only the files it changed, and marks each finished file (ocrAt) so it is not read again; a file that is read by Gemini again
+// loses that mark.
+const OCR_REASONS = new Set(['no_text_layer', 'image_not_checkable', 'quote_not_found']);
+const OCR_MAX_PAGES = 40;   // pages read by OCR per file and run (the rest follows at the next run)
+const OCR_NO_TEXT = 30;     // fewer letters than this on a page that was read = nothing could be read there
+const OCR_NOTE = /\s*\|?\s*Scanned-page check \(OCR\):[^|]*$/;
+
+// file id -> 0 (has scanned pages for sure: no text layer / picture file) or 1 (only "quote not found": a page of a mixed file may be a scan)
+export function ocrCandidateIds(resolver) {
+  const ids = new Map();
+  const add = (id, reason) => { if (id) ids.set(id, Math.min(ids.has(id) ? ids.get(id) : 1, reason === 'quote_not_found' ? 1 : 0)); };
+  for (const it of resolver.inbox) if (it.kind === 'unverified_fact' && OCR_REASONS.has(it.reason) && it.source) add(it.source.fileId, it.reason);
+  const viaSources = (x) => { if (x.status === 'unverified' && OCR_REASONS.has(x.reason)) for (const s of x.sources || []) add(s.fileId, x.reason); };
+  for (const bucket of Object.values(resolver.records)) for (const r of Object.values(bucket)) viaSources(r);
+  for (const n of Object.values(resolver.notes)) viaSources(n);
+  return ids;
+}
+
+// Reads the pages one file needs, checks the quotes, and changes the saved result x. Returns the counts, or null when nothing was done.
+async function ocrOneFile(rec, x, buf, o) {
+  const items = [...(x.facts || []), ...(x.records || []), ...(x.notes || [])].filter((it) => it.status === 'unverified' && OCR_REASONS.has(it.reason));
+  const r = { confirmed: 0, noMatch: 0, noText: 0, pages: 0, failed: 0, unread: 0 };
+  if (!items.length) return { ...r, changed: false, complete: true };
+  let n, layer, pdf = null;
+  if (rec.kind === 'image') { n = 1; layer = () => ''; }
+  else {
+    pdf = buf;
+    if (!hasPdfHeader(buf)) { const inner = unwrapSigned(buf); if (!inner.length) return { ...r, changed: false, complete: true }; pdf = inner[0].data; }
+    let texts = null;
+    try { texts = await pdfPageTexts(pdf); } catch { /* every page is then treated as a scan */ }
+    n = texts ? texts.length : await pdfPageCount(pdf);
+    layer = (p) => (texts && texts[p - 1]) || '';
+  }
+  const hasLayer = (p) => layer(p).replace(/\s/g, '').length >= 40;
+  const near = (it) => {
+    const p = Number.isInteger(it.page) && it.page >= 1 ? Math.min(it.page, n) : 1;
+    return [p, p - 1, p + 1].filter((q) => q >= 1 && q <= n);
+  };
+  // pages to read: next to an item, with no text layer of their own
+  const work = items.filter((it) => it.reason !== 'quote_not_found' || near(it).some((p) => !hasLayer(p)));
+  const need = [];
+  for (const it of work) for (const p of near(it)) if (!hasLayer(p) && !need.includes(p)) need.push(p);
+  const todo = need.slice(0, OCR_MAX_PAGES);
+  let texts = new Map(), failed = [];
+  if (todo.length) {
+    if (rec.kind === 'image') {
+      try { texts.set(1, await ocrImage(buf, { run: o.run })); } catch (e) { failed.push({ page: 1, error: String(e.message || e) }); }
+    } else {
+      const got = await ocrPdfPages(pdf, todo, { run: o.run, dpi: o.cfg.ocrDpi, deadline: o.deadline, now: o.now });
+      texts = got.texts; failed = got.failed;
+    }
+  }
+  r.pages = texts.size; r.failed = failed.length;
+  for (const f of failed) texts.set(f.page, ''); // a page that could not be read counts as a page with nothing on it
+  const idx = new Map();
+  const index = (p, raw) => { if (!idx.has(p)) idx.set(p, pageIndex(raw)); return idx.get(p); };
+  let changed = false;
+  for (const it of work) {
+    let found = null, sawOcr = false, sawOcrText = false, sawLayer = false, unread = false;
+    for (const p of near(it)) {
+      if (hasLayer(p)) {
+        sawLayer = true;
+        if (!found && quoteFoundOnPage(index(p, layer(p)), it.quote, true)) found = { page: p, ocr: false };
+      } else if (texts.has(p)) {
+        sawOcr = true;
+        const t = texts.get(p);
+        if (t.replace(/\s/g, '').length >= OCR_NO_TEXT) sawOcrText = true;
+        if (!found && ocrQuoteFound(index(`o${p}`, t), it.quote)) found = { page: p, ocr: true };
+      } else unread = true;
+    }
+    if (found) {
+      it.page = found.page; it.status = 'verified'; it.reason = null;
+      if (found.ocr) it.via = 'ocr';
+      if (it.kind === 'fact') {
+        const def = METRICS[it.metric];
+        const pure = def && def.kind === 'percent' && /\bpure\b/i.test(String(it.quote || ''));
+        const inQuote = typeof it.rawValue !== 'number' || valueInQuote(it.rawValue, it.quote, def && def.kind === 'money' ? it.rawUnit : undefined) || (pure && valueInQuote(it.rawValue / 100, it.quote));
+        if (!inQuote) { it.status = 'unverified'; it.reason = 'value_not_in_quote'; }
+      }
+      r.confirmed++; changed = true;
+    } else if (unread) r.unread++; // some page next to it was not read yet (page limit or time): it stays as it was and is tried again
+    else if (sawOcrText) { it.reason = 'ocr_no_match'; r.noMatch++; changed = true; }
+    else if (sawOcr) { it.reason = 'ocr_no_text'; r.noText++; changed = true; }
+    else if (sawLayer && it.reason !== 'quote_not_found') { it.reason = 'quote_not_found'; changed = true; } // the page has text of its own, and the quote is not in it
+  }
+  if (changed) crossCheck(x.facts || []);
+  return { ...r, changed, complete: r.unread === 0 };
+}
+
+export async function ocrRecheck(o) {
+  const { cfg, store, files, resolver, loadBytes, touch, flush } = o;
+  const now = o.now || Date.now;
+  const lg = o.log || (() => {});
+  const out = { files: 0, confirmed: 0, noMatch: 0, noText: 0, pages: 0, pagesFailed: 0, filesLeft: 0, unavailable: null };
+  if (!cfg.ocr) return out;
+  const ids = ocrCandidateIds(resolver);
+  const list = Object.values(files).filter((r) => ids.has(r.id) && r.status === 'done' && (r.kind === 'pdf' || r.kind === 'image') && !r.ocrAt && !r.dropped)
+    .sort((a, b) => (ids.get(a.id) - ids.get(b.id)) || cmp(a, b)); // files that surely have scanned pages first
+  if (!list.length) return out;
+  const tools = await ocrTools({ run: o.run, install: cfg.ocrInstall, log: lg });
+  if (!tools.ok) { out.unavailable = tools.why; out.filesLeft = list.length; lg(`WARNING: the scanned-page check could not run: ${tools.why}. ${list.length} file(s) with unchecked scanned figures wait for the next run.`); return out; }
+  lg(`Scanned-page check (free OCR): ${list.length} file(s) have figures or entries from pages that cannot be checked against text.`);
+  let sinceFlush = 0;
+  for (const rec of list) {
+    if (now() > o.deadline) { out.filesLeft++; continue; }
+    const where = `${rec.path}/${rec.name}`;
+    try {
+      const x = await store.get(`res:${rec.id}`);
+      let r = { confirmed: 0, noMatch: 0, noText: 0, pages: 0, failed: 0, changed: false, complete: true };
+      if (x) {
+        r = await ocrOneFile(rec, x, await loadBytes(rec), { cfg, run: o.run, deadline: o.deadline, now });
+        if (r.changed) await store.set(`res:${rec.id}`, x);
+        // the saved result is applied to the stored figures again (also when an earlier attempt stopped before it got that far)
+        resolver.applyFile({ doc: x.doc, facts: x.facts, records: x.records, notes: x.notes || [], flags: x.flags }, { fileId: x.id, path: x.path, name: rec.name });
+        if (x.partial) resolver._inbox({ kind: 'partial_file', value: x.note, reason: 'file too long to read fully in one pass', source: { fileId: x.id, path: x.path, name: rec.name } });
+      }
+      const text = r.confirmed || r.noMatch || r.noText
+        ? `Scanned-page check (OCR): ${r.confirmed} confirmed${r.noMatch ? `, ${r.noMatch} not found on the page` : ''}${r.noText ? `, ${r.noText} on pages that could not be read` : ''}`
+        : null;
+      const base = String(rec.note || '').replace(OCR_NOTE, '');
+      touch({ ...rec, ...(r.complete ? { ocrAt: new Date().toISOString() } : {}), ocrTries: 0, ...(text ? { note: [base, text].filter(Boolean).join(' | ') } : {}) });
+      out.files++; out.confirmed += r.confirmed; out.noMatch += r.noMatch; out.noText += r.noText; out.pages += r.pages; out.pagesFailed += r.failed;
+      if (!r.complete) out.filesLeft++;
+      if (r.confirmed || r.noMatch || r.noText) lg(`ocr   ${where}: ${r.confirmed} confirmed, ${r.noMatch + r.noText} not confirmed (${r.pages} page(s) read${r.failed ? `, ${r.failed} could not be read` : ''})`);
+    } catch (e) {
+      const tries = (rec.ocrTries || 0) + 1;
+      lg(`FAIL  ocr ${where}: ${String(e.message || e).slice(0, 160)}${tries >= 2 ? ' (given up)' : ''}`);
+      touch({ ...rec, ocrTries: tries, ...(tries >= 2 ? { ocrAt: new Date().toISOString(), ocrError: String(e.message || e).slice(0, 160) } : {}) });
+      out.pagesFailed++;
+    }
+    if (++sinceFlush >= 5) { sinceFlush = 0; try { await flush(); } catch (e) { lg(`WARNING: progress could not be saved just now (${String(e.message || e).slice(0, 160)}).`); } }
+  }
+  await flush();
+  return out;
+}
+
 // ---------- the queue ----------
 export async function runQueue(ctx) {
   const { cfg, store, drive, gemini, limiter } = ctx;
   const now = ctx.now || (() => Date.now());
   const sleep = ctx.sleep;
-  const deadline = ctx.deadline ?? now() + cfg.runBudgetMinutes * 60000;
+  const startedAt = now();
+  const deadline = ctx.deadline ?? startedAt + cfg.runBudgetMinutes * 60000;
   const files = await store.hgetall('files');
   if (!ctx.resolver) {
     try {
@@ -515,6 +659,7 @@ export async function runQueue(ctx) {
     rec.partial = !!prep.partial; rec.note = prep.note || (prep.via ? `Read from the ${prep.via}` : null); rec.readable = merged.doc.readable; rec.applied = applied;
     rec.title = clipText(merged.doc.title, 160); rec.docDate = merged.doc.date || null; rec.entity = merged.doc.entity || null;
     rec.summary = clipText(merged.doc.summary, 450); rec.dropped = false;
+    rec.ocrAt = null; rec.ocrTries = 0; rec.ocrError = null; // a new reading starts a new scanned-page check
     rec.counts = { facts: merged.facts.length, records: merged.records.length, notes: (merged.notes || []).length, flags: merged.flags.length };
     if (prep.partial) {
       stats.partial.push(`${fileCtx.path}: ${prep.note}`);
@@ -574,9 +719,27 @@ export async function runQueue(ctx) {
     }
   }
 
-  await Promise.all(Array.from({ length: Math.max(1, ctx.concurrency || cfg.concurrency) }, () => worker()));
+  if (ctx.ocrOnly) stopReason = 'only the scanned-page check was run (no Gemini calls)';
+  else await Promise.all(Array.from({ length: Math.max(1, ctx.concurrency || cfg.concurrency) }, () => worker()));
   for (const r of queue) if (taken.has(r.id) && files[r.id].status === 'pending' && files[r.id].nWindows) touch(files[r.id]);
   await flush();
+
+  // Scanned pages: read by OCR, quotes looked for in that text. Uses no Gemini call, so it also runs on a day when the quota is used up.
+  let ocr = null;
+  if (!fatal) {
+    try {
+      ocr = await ocrRecheck({
+        cfg, store, files, resolver, loadBytes, touch, flush, now, log, run: ctx.ocrRun,
+        deadline: Math.min(now() + cfg.ocrMinutes * 60000, startedAt + 165 * 60000),
+      });
+      if (ocr.files || ocr.unavailable) log(ocr.unavailable
+        ? `Scanned-page check: could not run (${ocr.unavailable}).`
+        : `Scanned-page check: ${ocr.files} file(s) looked at, ${ocr.confirmed} figure(s)/entries confirmed, ${ocr.noMatch + ocr.noText} not confirmed${ocr.filesLeft ? `; ${ocr.filesLeft} file(s) wait for the next run` : ''}.`);
+    } catch (e) {
+      log(`WARNING: the scanned-page check stopped (${String(e.message || e).slice(0, 200)}); it will be tried again at the next run.`);
+      try { await flush(); } catch { /* the next run saves it */ }
+    }
+  }
 
   const all = Object.values(files);
   const count = (s) => all.filter((r) => r.status === s).length;
@@ -605,6 +768,7 @@ export async function runQueue(ctx) {
     factsStored: Object.keys(resolver.facts).length, inbox: resolver.inbox.length, inboxByReason: inboxBreakdown(resolver.inbox).slice(0, 12), notesStored: Object.keys(resolver.notes).length,
     recordsStored: Object.values(resolver.records).reduce((a, m) => a + Object.keys(m).length, 0),
     partial: stats.partial, failures: stats.failures.slice(0, 50), nextQuotaReset: istString(nextPacificReset(now())),
+    ocr,
   };
   await store.set('lastrun', summary);
   if (fatal) throw Object.assign(new FatalError(stopReason), { summary });

@@ -31,3 +31,17 @@ test('sensible values are taken as written', () => {
   assert.equal(c.dailyCap, 300);
   assert.equal(c.concurrency, 2);
 });
+
+test('scanned-page check settings: on by default, installed by the job on GitHub only, bad values fall back', () => {
+  const d = loadConfig({});
+  assert.equal(d.ocr, true); assert.equal(d.ocrMinutes, 25); assert.equal(d.ocrDpi, 300); assert.equal(d.ocrInstall, false);
+  assert.equal(loadConfig({ GITHUB_ACTIONS: 'true' }).ocrInstall, true, 'on the GitHub machine the programs are installed when needed');
+  assert.equal(loadConfig({ GITHUB_ACTIONS: 'true', OCR_INSTALL: '0' }).ocrInstall, false);
+  assert.equal(loadConfig({ OCR_INSTALL: '1' }).ocrInstall, true);
+  assert.equal(loadConfig({ OCR_CHECK: 'off' }).ocr, false);
+  assert.equal(loadConfig({ OCR_CHECK: ' OFF ' }).ocr, false);
+  assert.equal(loadConfig({ OCR_CHECK: '' }).ocr, true, 'an empty GitHub variable means "not set"');
+  const bad = loadConfig({ OCR_MINUTES: 'x', OCR_DPI: '5' });
+  assert.equal(bad.ocrMinutes, 25); assert.equal(bad.ocrDpi, 300);
+  assert.equal(loadConfig({ OCR_MINUTES: '40', OCR_DPI: '200' }).ocrMinutes, 40);
+});

@@ -1,5 +1,14 @@
 # Changelog (data room reader)
 
+## 1.2.5 - 29 Oct 2026
+
+Only the changed files are in this update; extract it over the project root (version 1.2.4 must already be there). The 313 figures that came from scanned pages were all waiting in the inbox because a scan has no text to check a quote against; this update reads those pages with free OCR. It also makes the schedule less dependent on when GitHub starts a run.
+
+* **Free OCR check for scanned pages.** At the end of every run (and alone with the new `ocr` command), the pages next to every unchecked item are turned into pictures and read with tesseract (free, on the GitHub machine, no Gemini call). The quote is looked for in that text: a word with one wrong letter still counts, but every number of the quote must be on the page, whole. Confirmed items are stored like any other (marked *confirmed by OCR*); the rest stay in the inbox with a clearer reason (*quote not found in the text read from the page*, or *page could not be read by OCR*). Each file is checked once, up to 25 minutes per run, and carries on at the next run. The two programs are installed by the job the first time they are needed. Settings: `OCR_CHECK=off`, `OCR_MINUTES`, `OCR_DPI`. The `ocr` command is also in the *Run workflow* list, so it can be run at once without waiting for Google's quota.
+* **Quotes: a number must be a number of the page.** Found while testing: the loose match (most words of the quote, or the pieces around "...") and the table-row match could accept a quote with a misread last digit when those digits happened to end another number on the page ("25,10,67,201" against a page with 25,10,67,200 and 17,02,45,201). Every number of the quote must now be a whole number of the page in these matches too. Only new readings are affected; nothing already stored is changed by this.
+* **Ten schedule slots instead of four.** The observed delays of scheduled runs were 3h44, 4h59, 5h52 and 6h51, and they changed from day to day. Six early slots (10:47, 11:17, 11:47, 12:17, 12:47, 13:17 IST) were added in front of the 13:47 one, so that a slot GitHub starts 3 to 4 hours late still lands in the afternoon on the fresh quota day. A slot that starts too early, or finds the calls used, stops by itself in about 30 seconds (about 1 billed minute).
+* `doctor` reports whether the OCR programs are there. Tests: 178.
+
 ## 1.2.4 - 28 Oct 2026
 
 Result of the first full day of reading (725 of 1,950 files, 867 items in the inbox). Only the changed files are in this update; extract it over the project root (version 1.2.3 must already be there).

@@ -91,7 +91,7 @@ async function setup({ nodes, dailyCap = 450, handler = respond, clock = fakeClo
   const cfg = loadConfig({
     GEMINI_API_KEY: 'k', GEMINI_API_BASE: gem.url, GOOGLE_API_BASE: drive.url, GOOGLE_TOKEN_URL: drive.url + '/token',
     GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: 'sec', GOOGLE_REFRESH_TOKEN: 'RT', GDRIVE_ROOT_FOLDER_ID: 'ROOT',
-    GEMINI_DAILY_CAP: String(dailyCap), INGEST_STATE_FILE: storeFile || path.join(dir, 'store.json'), ...cfgEnv,
+    GEMINI_DAILY_CAP: String(dailyCap), INGEST_STATE_FILE: storeFile || path.join(dir, 'store.json'), OCR_CHECK: 'off', ...cfgEnv,
   });
   const store = redis ? new RedisStore(redis.url, 'T') : new FileStore(cfg.stateFile);
   const mkCtx = async (extra = {}) => {
@@ -1069,5 +1069,199 @@ test('version 1.2.4: a half finished attempt is completed by the next run, and a
     const r = await loadResolver(t.store);
     assert.ok(r.inbox.some((i) => i.reason === 'value_not_in_quote' && i.value === 50), 'the retry rebuilt the stored figures');
     assert.ok((await t.store.get('migrated')).strict1);
+  } finally { await t.close(); }
+});
+
+// ---------- scanned pages: the free OCR check (version 1.2.5) ----------
+async function ocrNodes() {
+  const mk = (id, name, parent, mime, data) => ({ id, name, parent, mime, data, modified: '2026-01-01T00:00:00Z' });
+  const folder = (id, name, parent) => ({ id, name, parent, mime: FOLDER });
+  return [
+    folder('F1', 'Financial Information', 'ROOT'),
+    folder('F1a', 'Annual report and Audited Report for last 3 years', 'F1'),
+    mk('scan', 'Scanned FS.pdf', 'F1a', PDF, await makePdf([[], [], [], [], []], { blank: true })),                             // 5 pages, no text layer
+    mk('dig', 'Digital FS.pdf', 'F1a', PDF, await makePdf([['Page 1 of the digital statements with a real text layer in it, long enough to count'], ['Page 2 of the digital statements with a real text layer in it, long enough to count']])),
+    folder('F4', 'Outstanding Litigations and Material Developments', 'ROOT'),
+    mk('png', 'scan.png', 'F4', 'image/png', PNG),
+  ];
+}
+function ocrHandler(call) {
+  const n = call.name;
+  if (n === 'Scanned FS.pdf') {
+    return interactionReply(ans(doc('audited_financials'), [
+      fact('revenue_from_operations', 'standalone', 'FY2025-26', 120.5, 'INR_crore', 2, 'Revenue from operations Rs. 120.50 crore'),           // on page 2 of the OCR text
+      fact('total_borrowings', 'standalone', '2026-03-31', 55, 'INR_crore', 3, 'Total borrowings Rs 55.00 crore as on 31 March 2026'),   // the page says something else
+      fact('net_worth', 'standalone', '2026-03-31', 40, 'INR_crore', 5, 'Net worth Rs 40.00 crore as on 31 March 2026'),                // page 5 and its neighbour cannot be read at all
+    ], [rec('contingent_liability', 'Income tax demand AY 2017-18', null, null, 2, 'income tax demand of Rs 2.50 crore disputed before CIT(A)', { amount: 2.5, amount_unit: 'INR_crore' })], [],
+    [note('tax_matters', 'An income tax demand of Rs 2.50 crore for AY 2017-18 is disputed before the CIT(A).', 2, 'income tax demand of Rs 2.50 crore disputed before CIT(A)')]));
+  }
+  if (n === 'Digital FS.pdf') return interactionReply(ans(doc('audited_financials'), [fact('total_borrowings', 'consolidated', '2025-03-31', 99, 'INR_crore', 1, 'Total borrowings Rs 99.00 crore as on 31 March 2025')]));
+  if (n === 'scan.png') return interactionReply(ans(doc('legal_notice'), [], [rec('legal_notice', 'Notice on scan', null, null, 1, 'illegible', {})], [], [note('litigation_and_disputes', 'A legal notice is shown in this scanned image.', 1, 'illegible')]));
+  return interactionReply(ans(doc('other')));
+}
+const OCR_PAGES = {
+  1: '\n \n',
+  2: 'STATEMENT OF PROFIT AND LOSS\nRevenue from operations Rs. 120.50 crore\nNote 14: an income tax demand of Rs 2.50 crore disputed before CIT(A) for AY 2017-18\n',
+  3: 'BALANCE SHEET\nTotal borrowings Rs 56.00 crore as on 31 March 2026\nOther liabilities and provisions of the company\n',
+};
+function pretendOcr({ missing = false } = {}) {
+  const calls = [];
+  const run = async (cmd, args) => {
+    calls.push([cmd, ...args]);
+    if (missing) throw new Error('ENOENT');
+    if (cmd === 'tesseract' && args[0] !== '--version') {
+      const m = /p(\d+)\.png$/.exec(args[0]);
+      return { stdout: m ? (OCR_PAGES[+m[1]] ?? '') : 'LEGAL NOTICE\nthe stamp on the page is illegible\n' };
+    }
+    return { stdout: '', stderr: '' };
+  };
+  run.calls = calls;
+  run.reads = () => calls.filter((c) => c[0] === 'tesseract' && c[1] !== '--version').length;
+  return run;
+}
+
+test('version 1.2.5: figures from scanned pages are checked against OCR text at the end of a run, and what is not on the page stays in the inbox with a clear reason', async () => {
+  const t = await setup({ nodes: await ocrNodes(), handler: ocrHandler });
+  try {
+    await disc(await t.mkCtx());
+    t.cfg.ocr = false;                                  // as in version 1.2.4: nothing checks the scanned pages
+    await run(await t.mkCtx());
+    let r = await loadResolver(t.store);
+    const parked = (reason) => r.inbox.filter((i) => i.kind === 'unverified_fact' && i.reason === reason);
+    assert.equal(parked('no_text_layer').length, 3, 'all three figures of the scanned file wait');
+    assert.equal(parked('quote_not_found').length, 1, 'and the digital file has one whose quote is not on its page');
+    assert.equal((await t.store.get('res:png')).records[0].reason, 'image_not_checkable');
+    const callsBefore = t.gem.calls.length;
+
+    // now the check: only this, no Gemini call and no Drive listing
+    t.cfg.ocr = true;
+    const ocrRun = pretendOcr();
+    const s = await run(await t.mkCtx({ ocrOnly: true, ocrRun }));
+    assert.equal(t.gem.calls.length, callsBefore, 'no Gemini call');
+    assert.match(s.stopReason, /scanned-page check/);
+    assert.ok(s.ocr && s.ocr.files === 3 && s.ocr.confirmed >= 4, JSON.stringify(s.ocr));
+    // the scanned file
+    const x = await t.store.get('res:scan');
+    const by = Object.fromEntries(x.facts.map((f) => [f.metric, f]));
+    assert.equal(by.revenue_from_operations.status, 'verified'); assert.equal(by.revenue_from_operations.via, 'ocr'); assert.equal(by.revenue_from_operations.page, 2);
+    assert.equal(by.total_borrowings.status, 'unverified'); assert.equal(by.total_borrowings.reason, 'ocr_no_match', 'the page says 56.00, not 55.00');
+    assert.equal(by.net_worth.status, 'unverified'); assert.equal(by.net_worth.reason, 'ocr_no_text', 'pages 4 and 5 gave no text at all');
+    assert.equal(x.records[0].status, 'verified'); assert.equal(x.notes[0].status, 'verified');
+    r = await loadResolver(t.store);
+    const stored = Object.values(r.facts).find((f) => f.metric === 'revenue_from_operations');
+    assert.equal(stored.value, 120.5, 'the confirmed figure is stored now');
+    assert.ok(r.inbox.some((i) => i.reason === 'ocr_no_match' && i.value === 55));
+    assert.ok(!r.inbox.some((i) => i.reason === 'no_text_layer'));
+    assert.ok(Object.values(r.records.contingent_liability || {}).some((c) => c.status === 'verified'));
+    // the picture file
+    const png = await t.store.get('res:png');
+    assert.equal(png.records[0].status, 'verified'); assert.equal(png.records[0].via, 'ocr');
+    // the digital file: its page has a text layer, the quote is simply not there. Left alone, and nothing was read from it
+    const dig = await t.store.get('res:dig');
+    assert.equal(dig.facts[0].reason, 'quote_not_found');
+    const files = await t.store.hgetall('files');
+    for (const id of ['scan', 'dig', 'png']) assert.ok(files[id].ocrAt, `${id} is marked as checked`);
+    assert.match(files.scan.note, /Scanned-page check \(OCR\): 3 confirmed, 1 not found on the page, 1 on pages that could not be read/);
+    // the 5 pages of the scanned file + the picture were read, never the digital file
+    assert.equal(ocrRun.reads(), 6);
+
+    // a second run (and the register) does not read anything again
+    const s2 = await run(await t.mkCtx({ ocrOnly: true, ocrRun }));
+    assert.equal(ocrRun.reads(), 6);
+    assert.equal(s2.ocr.files, 0);
+
+    // reading the file with Gemini again starts a new check
+    await t.store.hset('files', { scan: { ...files.scan, status: 'pending', doneAt: null } });
+    await run(await t.mkCtx({ ocrRun }));
+    assert.ok(ocrRun.reads() > 6);
+    assert.ok((await t.store.hgetall('files')).scan.ocrAt);
+    // the file register shows the remark
+    const rows = buildRows(Object.values(await t.store.hgetall('files')), { inboxByFile: {} });
+    assert.match(rows.find((x) => x.name === 'Scanned FS.pdf').remark, /Scanned-page check/);
+  } finally { await t.close(); }
+});
+
+test('version 1.2.5: when the OCR programs are missing, the run says so, changes nothing, and the files are checked at a later run; OCR_CHECK=off never touches them', async () => {
+  const t = await setup({ nodes: await ocrNodes(), handler: ocrHandler });
+  try {
+    await disc(await t.mkCtx());
+    t.cfg.ocr = true; t.cfg.ocrInstall = false;
+    const none = pretendOcr({ missing: true });
+    const s = await run(await t.mkCtx({ ocrRun: none }));
+    assert.ok(s.ocr.unavailable && /not installed/.test(s.ocr.unavailable));
+    assert.equal(s.ocr.files, 0);
+    assert.ok(s.ocr.filesLeft >= 3);
+    let files = await t.store.hgetall('files');
+    assert.ok(!files.scan.ocrAt && !files.png.ocrAt, 'not marked, so they are tried again');
+    assert.equal((await t.store.get('res:scan')).facts[0].reason, 'no_text_layer');
+    // the same run with the programs there
+    const ok = pretendOcr();
+    const s2 = await run(await t.mkCtx({ ocrRun: ok }));
+    assert.ok(s2.ocr.files >= 3 && s2.ocr.confirmed >= 4);
+    // switched off: nothing is looked at
+    const t2 = await setup({ nodes: await ocrNodes(), handler: ocrHandler, cfgEnv: { OCR_CHECK: 'off' } });
+    try {
+      await disc(await t2.mkCtx());
+      const off = pretendOcr();
+      const s3 = await run(await t2.mkCtx({ ocrRun: off }));
+      assert.equal(off.calls.length, 0);
+      assert.equal(s3.ocr.files, 0);
+    } finally { await t2.close(); }
+  } finally { await t.close(); }
+});
+
+test('version 1.2.5: a time limit stops the check between files, and it carries on at the next run', async () => {
+  const t = await setup({ nodes: await ocrNodes(), handler: ocrHandler });
+  try {
+    await disc(await t.mkCtx());
+    t.cfg.ocr = false;
+    await run(await t.mkCtx());
+    t.cfg.ocr = true; t.cfg.ocrMinutes = 1;
+    // every OCR page takes 90 seconds on the pretend clock, so the one-minute limit ends the check after the first file
+    const slow = pretendOcr();
+    const clock = t.clock;
+    const inner = slow;
+    const run2 = async (cmd, args) => { if (cmd === 'tesseract' && args[0] !== '--version') clock.advance(90000); return inner(cmd, args); };
+    run2.calls = inner.calls;
+    const s = await run(await t.mkCtx({ ocrOnly: true, ocrRun: run2 }));
+    assert.ok(s.ocr.files >= 1 && s.ocr.filesLeft >= 1, JSON.stringify(s.ocr));
+    const marked = Object.values(await t.store.hgetall('files')).filter((f) => f.ocrAt).length;
+    assert.ok(marked < 3);
+    t.cfg.ocrMinutes = 25;
+    const s2 = await run(await t.mkCtx({ ocrOnly: true, ocrRun: pretendOcr() }));
+    assert.ok(s2.ocr.files >= 1);
+    assert.equal(Object.values(await t.store.hgetall('files')).filter((f) => f.ocrAt).length, 3);
+  } finally { await t.close(); }
+});
+
+const realOcr = await (await import('../lib/ocr.js')).ocrTools({ install: false }).then((r) => r.ok);
+test('version 1.2.5 with the real tesseract: a scanned balance sheet (a picture inside a PDF) gets its figures confirmed from the page, and a misread digit does not', { skip: realOcr ? false : 'tesseract / pdftoppm are not installed here' }, async () => {
+  const { PDFDocument } = await import('pdf-lib');
+  const png = fs.readFileSync(new URL('./fixtures/scan-balance-sheet.png', import.meta.url));
+  const d = await PDFDocument.create();
+  const img = await d.embedPng(png);
+  d.addPage([595, 842]).drawImage(img, { x: 0, y: 0, width: 595, height: 842 });
+  const scanned = Buffer.from(await d.save());
+  const nodes = [
+    { id: 'F1', name: 'Financial Information', parent: 'ROOT', mime: FOLDER },
+    { id: 'F1a', name: 'Annual report and Audited Report for last 3 years', parent: 'F1', mime: FOLDER },
+    { id: 'bs', name: 'Balance sheet scan.pdf', parent: 'F1a', mime: PDF, data: scanned, modified: '2026-01-01T00:00:00Z' },
+  ];
+  const handler = () => interactionReply(ans(doc('audited_financials'), [
+    fact('reserves_and_surplus', 'standalone', '2022-03-31', 22.1671105, 'INR_crore', 1, 'Reserves and Surplus 22,16,71,105 17,02,45,201'),
+    fact('total_borrowings', 'standalone', '2022-03-31', 25.1067201, 'INR_crore', 1, 'Total Borrowings 25,10,67,201'),   // one digit misread by "Gemini"
+  ]));
+  const t = await setup({ nodes, handler, cfgEnv: { OCR_CHECK: 'on' } });
+  try {
+    await disc(await t.mkCtx());
+    const s = await run(await t.mkCtx());
+    assert.equal(s.ocr.files, 1); assert.equal(s.ocr.pages, 1);
+    const x = await t.store.get('res:bs');
+    const by = Object.fromEntries(x.facts.map((f) => [f.metric, f]));
+    assert.equal(by.reserves_and_surplus.status, 'verified'); assert.equal(by.reserves_and_surplus.via, 'ocr');
+    assert.equal(by.total_borrowings.status, 'unverified'); assert.equal(by.total_borrowings.reason, 'ocr_no_match');
+    const r = await loadResolver(t.store);
+    assert.ok(Object.values(r.facts).some((f) => f.metric === 'reserves_and_surplus'));
+    assert.ok(!Object.values(r.facts).some((f) => f.metric === 'total_borrowings'));
   } finally { await t.close(); }
 });

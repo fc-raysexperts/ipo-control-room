@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { loadConfig } from '../lib/config.js';
 import { prepare } from '../lib/convert.js';
 import { RECIPES, buildSchema } from '../lib/recipes.js';
-import { validateAnswer, mergeResults, normDate, normPeriod, scrub, quoteFound, norm, valueInQuote, quoteNumbers, crossCheck, numberTokens, pageIndex, numericQuoteFound, tableQuoteFound } from '../lib/validate.js';
+import { validateAnswer, mergeResults, normDate, normPeriod, scrub, quoteFound, norm, valueInQuote, quoteNumbers, crossCheck, numberTokens, pageIndex, numericQuoteFound, tableQuoteFound, ocrQuoteFound, quoteFoundOnPage } from '../lib/validate.js';
 import { makePdf } from './helpers.js';
 
 const cfg = loadConfig({});
@@ -439,4 +439,57 @@ test('a share printed as a fraction ("0.7 Pure" in an XBRL form) is stored as a 
   assert.equal(by['nidhi gupta'].value, 70);
   assert.equal(by['nidhi gupta'].status, 'verified');
   assert.equal(by.plain.value, 0.7, 'without the word "Pure" the number is left as printed');
+});
+
+// ---------- pages read by OCR (version 1.2.5) ----------
+const SCAN = [
+  'BALANCE SHEET AS AT 31ST MARCH 2022',
+  'Share Capital 4,50,00,000 4,50,00,000',
+  'Reserves and Surplus 22,16,71,105 17,02,45,201',
+  'Total Borrowings 25,10,67,200 19,91,53,861',
+  'Note: Authorised Share Capital Rs. 5,00,00,000 divided into',
+  '50,00,000 Equity Shares of Rs. 10/- each.',
+].join('\n');
+
+test('OCR check: a quote that is on the scanned page is found, also with the small slips OCR makes', () => {
+  const page = pageIndex(SCAN);
+  assert.equal(ocrQuoteFound(page, 'Reserves and Surplus 22,16,71,105'), true, 'exact');
+  // one wrong letter in two words, and the commas of a number turned into points
+  const slipped = pageIndex(SCAN.replace('Reserves', 'Reserver').replace('Borrowings', 'Borrow1ngs').replace('25,10,67,200', '25.10.67.200'));
+  assert.equal(ocrQuoteFound(slipped, 'Reserves and Surplus 22,16,71,105'), true);
+  assert.equal(ocrQuoteFound(slipped, 'Total Borrowings 25,10,67,200'), true, 'five or more digits: commas and points do not matter');
+  // the page text split a word
+  assert.equal(ocrQuoteFound(pageIndex(SCAN.replace('Authorised', 'Author ised')), 'Authorised Share Capital Rs. 5,00,00,000'), true);
+});
+
+test('OCR check: a number that is not on the page, or words that are not on the page, never pass', () => {
+  const page = pageIndex(SCAN);
+  assert.equal(ocrQuoteFound(page, 'Reserves and Surplus 22,16,71,106'), false, 'one digit different');
+  assert.equal(ocrQuoteFound(page, 'Reserves and Surplus 1,22,16,71,105'), false, 'a digit more');
+  assert.equal(ocrQuoteFound(page, 'Revenue from operations 22,16,71,105'), false, 'the number is there, the words are not');
+  assert.equal(ocrQuoteFound(page, 'The company has been profitable for many years running'), false, 'a sentence that is not there');
+  assert.equal(ocrQuoteFound(page, 'Total Borrowings of the company'), false, 'a short sentence without a number is too little to go on');
+  assert.equal(ocrQuoteFound(page, 'Total Borrowings'), true, 'the exact words are on the page (the ordinary check)');
+  assert.equal(ocrQuoteFound(pageIndex(''), 'Share Capital 4,50,00,000'), false, 'nothing was read from the page');
+  assert.equal(ocrQuoteFound(pageIndex('Total 3 lines on this page'), '98765432'), false);
+});
+
+test('OCR check: a quote that is only a number is found even when OCR changed its commas', () => {
+  const page = pageIndex('Rs. 4,50,00.000 paid up');
+  assert.equal(ocrQuoteFound(page, '4,50,00,000'), true);
+  assert.equal(ocrQuoteFound(page, '4,50,00,001'), false);
+  assert.equal(ocrQuoteFound(page, '450'), false, 'a short number alone says nothing');
+});
+
+test('version 1.2.5: in the loose matches too, every number of the quote must be a whole number of the page (a piece of another number does not count)', () => {
+  const page = pageIndex('Reserves and Surplus 22,16,71,105 17,02,45,201\nTotal Borrowings 25,10,67,200 19,91,53,861\nOther Income 1,23,38,687 98,12,440');
+  // "201" ends another number of the page, "25 10 67" and the words are all there: still a different number
+  assert.equal(quoteFoundOnPage(page, 'Total Borrowings 25,10,67,201', true), false);
+  assert.equal(quoteFoundOnPage(page, 'Total Borrowings 25,10,67,200', true), true);
+  assert.equal(quoteFoundOnPage(page, 'Total Borrowings 25,10,67,200 19,91,53,861', true), true);
+  // a table row with the cells in another order is still found when its numbers are the page's numbers
+  assert.equal(tableQuoteFound(page, '19,91,53,861 | 25,10,67,200 | Total Borrowings'), true);
+  assert.equal(tableQuoteFound(page, '19,91,53,861 | 25,10,67,201 | Total Borrowings'), false);
+  // the loose word match no longer lets a quote through with a number that is nowhere on the page
+  assert.equal(quoteFound(norm('Reserves and Surplus 22 16 71 105 17 02 45 201 and more'), 'Reserves and Surplus 22,16,71,105 17,02,45,299'), false);
 });

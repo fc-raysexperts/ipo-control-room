@@ -64,5 +64,12 @@ export function loadConfig(e = env) {
 
     // --- Run limits ---
     runBudgetMinutes: int(e.RUN_BUDGET_MINUTES, 150, 1),
+
+    // --- Scanned pages: the free OCR check (no Gemini calls) ---
+    ocr: String(e.OCR_CHECK || '').trim().toLowerCase() !== 'off', // OCR_CHECK=off switches the check off
+    ocrMinutes: int(e.OCR_MINUTES, 25, 1, 120), // time the check may use at the end of a run (it carries on at the next run)
+    ocrDpi: int(e.OCR_DPI, 300, 100, 600), // sharpness a page is turned into a picture with
+    // the OCR programs are installed by the job itself on GitHub; elsewhere only when OCR_INSTALL=1
+    ocrInstall: e.OCR_INSTALL ? /^(1|true|yes|on)$/i.test(String(e.OCR_INSTALL).trim()) : e.GITHUB_ACTIONS === 'true',
   };
 }

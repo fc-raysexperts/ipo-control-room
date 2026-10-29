@@ -5,24 +5,30 @@ name: Data room ingest
 
 on:
   schedule:
-    # Google's free quota day ends at midnight Pacific time = 12:30 IST (summer) or 13:30 IST (winter).
-    # 08:17 UTC = 13:47 IST, so the first run always starts on a fresh quota day.
-    - cron: '17 8 * * *'
-    # GitHub treats these times as "best effort": a slot can start hours late, or be skipped on a busy day
-    # (on 28 Oct a run started about 3.5 hours after the nearest slot). So the day has several slots. Every slot shares
-    # the same day counter in the database: a run that finds the day's calls already used stops by itself
-    # after about 30 seconds, so extra slots can never add up to more than the daily cap.
-    # 11:17 / 15:17 / 20:17 UTC = 16:47 / 20:47 / 01:47 IST.
-    - cron: '17 11 * * *'
-    - cron: '17 15 * * *'
-    - cron: '17 20 * * *'
+    # Google's free quota day ends at midnight Pacific time = 12:30 IST (summer time) or 13:30 IST (winter time, from 1 Nov).
+    # GitHub treats these times as "best effort": a slot can start hours late (3.5 to 7 hours were seen on 28-29 Oct), or be skipped
+    # on a busy day. So there are many slots, and the early ones are meant to be late: a slot at 10:47 that GitHub starts 3-4 hours
+    # late still starts a run in the afternoon, on the fresh quota day. A slot that starts before the reset, or finds the day's calls
+    # already used, stops by itself after about 30 seconds (about 1 billed minute). Every slot shares the same day counter in the
+    # database, and only one run works at a time, so extra slots can never add up to more than the daily cap.
+    # UTC times below; IST = UTC + 5:30. The minutes :17 and :47 avoid the busy start of each hour.
+    - cron: '17 5 * * *'    # 10:47 IST
+    - cron: '47 5 * * *'    # 11:17 IST
+    - cron: '17 6 * * *'    # 11:47 IST
+    - cron: '47 6 * * *'    # 12:17 IST
+    - cron: '17 7 * * *'    # 12:47 IST
+    - cron: '47 7 * * *'    # 13:17 IST
+    - cron: '17 8 * * *'    # 13:47 IST: the first slot that is always after the reset
+    - cron: '17 11 * * *'   # 16:47 IST
+    - cron: '17 15 * * *'   # 20:47 IST
+    - cron: '17 20 * * *'   # 01:47 IST
   workflow_dispatch:
     inputs:
       command:
-        description: 'What to do (run is the normal one; doctor checks all connections; manifest or status only rewrite the file register and inbox list, using no Gemini calls)'
+        description: 'What to do (run is the normal one; ocr only checks the scanned pages, free, no Gemini calls; doctor checks all connections; manifest or status only rewrite the file register and inbox list, using no Gemini calls)'
         type: choice
         default: run
-        options: [run, doctor, status, discover, retry, rebuild, manifest]
+        options: [run, ocr, doctor, status, discover, retry, rebuild, manifest]
       limit:
         description: 'Optional: stop after this many files (leave empty for a full day)'
         type: string
@@ -93,6 +99,8 @@ jobs:
           GEMINI_DAILY_CAP: ${{ vars.GEMINI_DAILY_CAP }}
           GEMINI_RPM_TARGET: ${{ vars.GEMINI_RPM_TARGET }}
           SKIP_PATHS: ${{ vars.SKIP_PATHS }}
+          OCR_CHECK: ${{ vars.OCR_CHECK }}
+          OCR_MINUTES: ${{ vars.OCR_MINUTES }}
 
       # The file register: every file in Drive, in work order, with "Analysis done" / "Waiting" and the day it was analysed,
       # plus inbox.csv: every figure or file the job could not settle by itself, with the reason.

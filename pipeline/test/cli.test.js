@@ -186,3 +186,22 @@ test('manifest also writes the inbox list (why each item is parked), and the run
     assert.match(st.out, /Inbox: 2 items/);
   } finally { await w.close(); }
 });
+
+test('ocr: runs only the scanned-page check (no Drive listing, no Gemini call) and says so; doctor reports the OCR programs without failing', async () => {
+  const w = await world(async () => interactionReply({
+    doc: { type: 'other', matches_expected: true, title: 'x', date: null, parties: [], readable: true, note: null }, facts: [], records: [], flags: [],
+  }));
+  try {
+    const r = await cli(['run'], w.env);
+    assert.equal(r.code, 0, r.out);
+    assert.equal(w.gem.calls.length, 1);
+    const o = await cli(['ocr'], w.env);
+    assert.equal(o.code, 0, o.out);
+    assert.match(o.out, /only the scanned-page check was run/);
+    assert.equal(w.gem.calls.length, 1, 'no Gemini call');
+    assert.ok(!/Listing the Drive folder/.test(o.out), 'no Drive listing');
+    const d = await cli(['doctor'], w.env);
+    assert.match(d.out, /Scanned pages \(free OCR\)/);
+    assert.match(d.out, /tesseract/);
+  } finally { await w.close(); }
+});

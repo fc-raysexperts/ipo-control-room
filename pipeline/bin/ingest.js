@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Command line entry. Usage:
 //   node bin/ingest.js doctor         checks every connection (uses at most 5 Gemini calls)
+//   node bin/ingest.js ocr            only the free scanned-page check (no Gemini calls, no Drive listing)
 //   node bin/ingest.js discover       lists the Drive folder and queues new/changed files (no Gemini)
 //   node bin/ingest.js run            discover + process the queue until today's cap (default)
 //   node bin/ingest.js status         shows where things stand
@@ -19,6 +20,7 @@ import { discover, runQueue, retryFailed, rebuild, batchOf, FatalError } from '.
 import { buildRows, toCsv, progressLines } from '../lib/manifest.js';
 import { INBOX_COLUMNS, inboxRows, inboxBreakdown, inboxCountByFile } from '../lib/inbox.js';
 import { sleep, log, mask, pacificDate, nextPacificReset, istString } from '../lib/util.js';
+import { ocrTools } from '../lib/ocr.js';
 
 const args = process.argv.slice(2);
 const cmd = args.find((a) => !a.startsWith('--')) || 'run';
@@ -38,6 +40,8 @@ function printSummary(s) {
       s.phase === 'baseline' ? 'Edited and newly added files wait until the first pass is finished' : 'First pass finished; edited and newly added files are now handled',
     ] : []),
     `Waiting work needs about ${s.pendingCalls} more calls, i.e. about ${s.daysLeft} more day(s) at ${s.dailyCap} a day`,
+    ...(s.ocr && s.ocr.unavailable ? [`Scanned-page check could not run: ${s.ocr.unavailable}`] : []),
+    ...(s.ocr && s.ocr.files ? [`Scanned-page check (free OCR): ${s.ocr.files} file(s) looked at, ${s.ocr.pages} page(s) read, ${s.ocr.confirmed} figure(s)/entries confirmed, ${s.ocr.noMatch + s.ocr.noText} not confirmed${s.ocr.filesLeft ? `; ${s.ocr.filesLeft} file(s) wait for the next run` : ''}`] : []),
     `Stored: ${s.factsStored} figures, ${s.recordsStored} register entries, ${s.notesStored ?? 0} notes, ${s.inbox} items in the inbox`,
     ...(s.inboxByReason && s.inboxByReason.length ? ['Inbox by reason:', ...s.inboxByReason.map((x) => `  ${x.count} x ${x.label}`)] : []),
     ...(s.withdrawn ? [`Withdrawn because the file left Drive: ${s.withdrawn}`] : []),
@@ -96,6 +100,12 @@ async function doctor(ctx) {
     const kids = await ctx.drive.listChildren(cfg.rootFolderId);
     ok(`folder "${f.name}" opened, ${kids.length} items at the top level`);
   } catch (e) { no(e.message); }
+  console.log('Scanned pages (free OCR)');
+  try {
+    const t = await ocrTools({ install: false });
+    console.log(t.ok ? '  OK   tesseract and pdftoppm are installed here'
+      : `  info ${cfg.ocrInstall ? 'tesseract and poppler are installed by the job itself the first time a run needs them' : t.why}${cfg.ocr ? '' : ' (the check is switched off: OCR_CHECK=off)'}`);
+  } catch (e) { console.log(`  info OCR programs could not be checked: ${e.message}`); }
   console.log('Gemini');
   const schema = { type: 'object', properties: { ok: { type: 'boolean' }, say: { type: 'string' } }, required: ['ok', 'say'], additionalProperties: false };
   const combos = [];
@@ -184,6 +194,10 @@ async function status(ctx) {
   if (cmd === 'manifest') return process.exit(await manifest(ctx));
   if (cmd === 'retry') { console.log(`Re-queued ${await retryFailed(ctx.store)} file(s).`); return; }
   if (cmd === 'rebuild') { console.log(await rebuild(ctx.store)); return; }
+  if (cmd === 'ocr') { // only the scanned-page check: no Drive listing, no Gemini calls
+    printSummary(await runQueue({ ...ctx, ocrOnly: true }));
+    return;
+  }
   if (cmd === 'discover' || cmd === 'run') {
     if (!flag('no-discover')) {
       log('Listing the Drive folder...');
@@ -207,7 +221,7 @@ async function status(ctx) {
     printSummary(s);
     return;
   }
-  console.log('Unknown command. Use: doctor | discover | run | status | retry | rebuild | manifest');
+  console.log('Unknown command. Use: doctor | discover | run | ocr | status | retry | rebuild | manifest');
   process.exit(2);
 })().catch((e) => {
   console.error('\nSTOPPED:', e.message);

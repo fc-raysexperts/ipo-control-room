@@ -16,6 +16,10 @@ function pieceFound(normText, q) {
   if (normText.includes(q)) return true;
   const w = q.split(' ');
   if (w.length < 4) return false;
+  // The loose match is for words only. A number of the quote that is not on the page as a whole number means a different number
+  // (one digit misread is exactly what the check is there to catch), however many of the other words are right.
+  const padded = ` ${normText} `;
+  for (const t of w) if (/^\d+$/.test(t) && !padded.includes(` ${t} `)) return false;
   let hit = 0, total = 0;
   for (let i = 0; i + 2 < w.length; i++) {
     total++;
@@ -58,11 +62,15 @@ export function numericQuoteFound(idx, quote) {
   if (!want.length || want.length > 3) return false;
   const digits = (q.match(/\d/g) || []).length;
   if (digits < 4) return false;
+  return want.every((n) => pageNums(idx).has(n));
+}
+// The numbers of a page (a grouped number is one number), also their whole-number forms. Made once per page.
+function pageNums(idx) {
   if (!idx.nums) {
     idx.nums = new Set();
     for (const n of numberTokens(idx.raw)) { idx.nums.add(n); if (!Number.isInteger(n)) { idx.nums.add(Math.trunc(n)); idx.nums.add(Math.round(n)); } }
   }
-  return want.every((n) => idx.nums.has(n));
+  return idx.nums;
 }
 // A table row put together by Gemini ("RAHUL GUPTA | 02585172 | Director | 3150000"): the page text often lists the cells in
 // another order or with other cells in between. It is found if every word and number of the quote is on the page, close together
@@ -86,6 +94,9 @@ export function couldBeRelaxed(quote) {
 export function tableQuoteFound(idx, quote) {
   const q = tableShape(quote);
   if (!q) return false;
+  // the pieces of a grouped number are not numbers of their own ("201" at the end of 17,02,45,201 is not a 201): every number of the
+  // quote, as a whole, must be a number of the page
+  if (!quoteNumbers(quote).every((n) => pageNums(idx).has(n))) return false;
   if (!idx.tok) {
     const words = idx.n ? idx.n.split(' ') : [];
     const pos = new Map();
@@ -114,7 +125,73 @@ export function tableQuoteFound(idx, quote) {
 }
 export function quoteFoundOnPage(idx, quote, loose) {
   if (!idx || !idx.n) return false;
-  return quoteFound(idx.n, quote) || numericQuoteFound(idx, quote) || (!!loose && tableQuoteFound(idx, quote));
+  const q = norm(quote);
+  if (q.length >= 8 && idx.n.includes(q)) return true; // the quote as it stands
+  // A quote that matched only loosely (most of its words, or the pieces around "...") still needs every one of its numbers to be a
+  // number of the page: "25,10,67,201" is not on a page that says 25,10,67,200 just because "201" ends another number elsewhere.
+  if (quoteFound(idx.n, quote) && quoteNumbers(quote).every((n) => pageNums(idx).has(n))) return true;
+  return numericQuoteFound(idx, quote) || (!!loose && tableQuoteFound(idx, quote));
+}
+
+// ---- pages read by OCR (version 1.2.5) ----
+// OCR slips now and then (a letter, a comma that turns into a point), so a quote from a scanned page is checked a little more
+// loosely than one from a text layer, but never without evidence: every number in the quote must be on the page (digits only, so
+// commas and points do not matter once the number has five digits or more), and most of the quote's words must be there too (a
+// word with one wrong letter still counts). A quote whose words are all there but whose number is not, never passes.
+const STRIP = /[^\d]/g;
+function ocrPageData(idx) {
+  if (idx.ocr) return idx.ocr;
+  const nums = pageNums(idx);
+  const skel = new Set((idx.raw.match(/\d(?:[\d,.]*\d)?/g) || []).map((m) => m.replace(STRIP, '')));
+  const vocab = new Set(idx.n ? idx.n.split(' ') : []);
+  const byLen = new Map();
+  for (const w of vocab) { if (w.length < 5) continue; const a = byLen.get(w.length); if (a) a.push(w); else byLen.set(w.length, [w]); }
+  idx.ocr = { nums, skel, vocab, byLen, squash: idx.n.replace(/ /g, '') };
+  return idx.ocr;
+}
+function within(a, b, k) { // is the edit distance of two short words at most k?
+  if (Math.abs(a.length - b.length) > k) return false;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (cur[j] < best) best = cur[j];
+    }
+    if (best > k) return false;
+    prev = cur;
+  }
+  return prev[b.length] <= k;
+}
+function wordOnPage(d, t) {
+  if (d.vocab.has(t)) return true;
+  if (t.length < 5) return false;
+  if (t.length >= 7 && d.squash.includes(t)) return true; // OCR put a space inside the word, or the quote's words run together
+  const k = t.length >= 10 ? 2 : t.length >= 6 ? 1 : 0;
+  if (!k) return false;
+  for (let len = t.length - k; len <= t.length + k; len++) for (const w of d.byLen.get(len) || []) if (within(t, w, k)) return true;
+  return false;
+}
+function numberOnPage(d, chunk) {
+  const vals = numberTokens(chunk);
+  if (vals.length && vals.every((n) => d.nums.has(n))) return true;
+  const digits = chunk.replace(STRIP, '');
+  return digits.length >= 5 && d.skel.has(digits);
+}
+export function ocrQuoteFound(idx, quote) {
+  if (!idx || !idx.n) return false;
+  if (quoteFoundOnPage(idx, quote, true)) return true;
+  const d = ocrPageData(idx);
+  const chunks = String(quote == null ? '' : quote).split(/\s+/).filter((c) => /\d/.test(c));
+  if (chunks.some((c) => !numberOnPage(d, c))) return false;
+  const alpha = [...new Set(norm(quote).split(' ').filter((t) => t.length >= 4 && /\p{L}/u.test(t) && !STOP.has(t)))];
+  if (!alpha.length) return chunks.length >= 1 && chunks.some((c) => c.replace(STRIP, '').length >= 4);
+  if (!chunks.length && alpha.length < 4) return false; // a short sentence without a number is too little to go on
+  const need = Math.ceil(alpha.length * 0.7);
+  let hit = 0;
+  for (const t of alpha) if (wordOnPage(d, t)) hit++;
+  return hit >= need;
 }
 
 // Every number that can be read out of a text. A grouped number (1,23,45,678 or 12,345,678) is ONE number: its pieces ("23", "45")
