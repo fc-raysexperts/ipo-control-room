@@ -8,7 +8,7 @@ import { FileStore, RedisStore } from '../lib/store.js';
 import { Limiter } from '../lib/limiter.js';
 import { Drive } from '../lib/drive.js';
 import { Gemini } from '../lib/gemini.js';
-import { discover, runQueue, retryFailed, rebuild, loadResolver, requeueFormFiles, recheckParked, recheckStrict, requeueLockedFiles, FatalError } from '../lib/engine.js';
+import { discover, runQueue, retryFailed, rebuild, loadResolver, requeueFormFiles, recheckParked, recheckStrict, recheckGrouped, requeueLockedFiles, FatalError } from '../lib/engine.js';
 import { INBOX_COLUMNS, inboxRows, inboxBreakdown, inboxCountByFile } from '../lib/inbox.js';
 import { buildRows, toCsv, dailyProgress } from '../lib/manifest.js';
 import { fakeClock, makePdf, makeDocx, makeWorkbook, makeZip, makeXfaPdf, makeSignedEnvelope, FORM_XML, PNG, startMockDrive, startMockGemini, startMockRedis, interactionReply } from './helpers.js';
@@ -1263,5 +1263,62 @@ test('version 1.2.5 with the real tesseract: a scanned balance sheet (a picture 
     const r = await loadResolver(t.store);
     assert.ok(Object.values(r.facts).some((f) => f.metric === 'reserves_and_surplus'));
     assert.ok(!Object.values(r.facts).some((f) => f.metric === 'total_borrowings'));
+  } finally { await t.close(); }
+});
+
+// ---------- version 1.2.6: numbers with international grouping, checked once from the saved results ----------
+test('version 1.2.6 re-checks saved figures once for international grouping: confirms figures parked only because 284,008,500 was cut in pieces, parks a piece-confirmed one', async () => {
+  const seen = {};
+  const t = await setup({ nodes: await recheckNodes(), handler: recheckHandler(seen) });
+  try {
+    await disc(await t.mkCtx());
+    await run(await t.mkCtx());
+    const sh = await t.store.get('res:sh');
+    const base = sh.facts.find((f) => f.metric === 'paid_up_share_capital' && f.status === 'verified');
+    assert.ok(base);
+    const parked = { ...base, metric: 'trade_receivables', scope: 'standalone', key: 'trade_receivables|2022-03-31|rpel|standalone', period: '2022-03-31', value: 28.40085, rawValue: 28.40085, unit: 'INR_crore', rawUnit: 'INR_crore',
+      quote: '(c) Trade receivable 284,008,500', status: 'unverified', reason: 'value_not_in_quote' };
+    const piece = { ...base, metric: 'inventories', scope: 'standalone', key: 'inventories|2022-03-31|rpel|standalone', period: '2022-03-31', value: 0.0284008, rawValue: 284008, unit: 'INR_crore', rawUnit: 'INR',
+      quote: 'Inventories 284,008,500', status: 'verified', reason: null };
+    const real = { ...base, metric: 'other_income', scope: 'standalone', key: 'other_income|2024-03-31|rpel|standalone', period: '2024-03-31', value: 0.000001, rawValue: 0.000001, unit: 'INR_crore', rawUnit: 'INR_crore',
+      quote: 'Other Income 12,338,687', status: 'unverified', reason: 'value_not_in_quote' };
+    sh.facts.push(parked, piece, real);
+    await t.store.set('res:sh', sh);
+    await t.store.set('migrated', { recheck1: 'x', formdata1: 'x', strict1: 'x' });
+    const files = await t.store.hgetall('files');
+    const out = await recheckGrouped(t.store, files);
+    assert.equal(out.promoted, 1, 'the receivables');
+    assert.equal(out.demoted, 1, 'the inventories confirmed through 284,008');
+    const x = await t.store.get('res:sh');
+    const f = (m) => x.facts.find((q) => q.metric === m);
+    assert.equal(f('trade_receivables').status, 'verified'); assert.equal(f('trade_receivables').reason, null);
+    assert.equal(f('inventories').status, 'unverified'); assert.equal(f('inventories').reason, 'value_not_in_quote');
+    assert.equal(f('other_income').status, 'unverified', 'a really wrong figure stays parked');
+    const r = await loadResolver(t.store);
+    assert.ok(Object.values(r.facts).some((q) => q.metric === 'trade_receivables' && q.value === 28.40085), 'stored');
+    assert.ok(!Object.values(r.facts).some((q) => q.metric === 'inventories' && q.rawValue === 284008), 'no longer stored');
+    const m = await t.store.get('migrated');
+    assert.ok(m.group1 && m.strict1 === 'x'); assert.equal(m.group1Promoted, 1); assert.equal(m.group1Demoted, 1);
+    const again = await recheckGrouped(t.store, await t.store.hgetall('files'));
+    assert.equal(again.skipped, true, 'only once');
+  } finally { await t.close(); }
+});
+
+test('version 1.2.6: a run does the one-time check by itself, before anything else', async () => {
+  const seen = {};
+  const t = await setup({ nodes: await recheckNodes(), handler: recheckHandler(seen) });
+  try {
+    await disc(await t.mkCtx());
+    await run(await t.mkCtx());
+    const sh = await t.store.get('res:sh');
+    const base = sh.facts.find((f) => f.metric === 'paid_up_share_capital' && f.status === 'verified');
+    sh.facts.push({ ...base, metric: 'trade_receivables', scope: 'standalone', key: 'trade_receivables|2022-03-31|rpel|standalone', period: '2022-03-31', value: 28.40085, rawValue: 28.40085, unit: 'INR_crore', rawUnit: 'INR_crore',
+      quote: '(c) Trade receivable 284,008,500', status: 'unverified', reason: 'value_not_in_quote' });
+    await t.store.set('res:sh', sh);
+    await t.store.set('migrated', { recheck1: 'x', formdata1: 'x', strict1: 'x', locked1: 'x' });
+    await run(await t.mkCtx());
+    assert.ok((await t.store.get('migrated')).group1);
+    const r = await loadResolver(t.store);
+    assert.ok(Object.values(r.facts).some((q) => q.metric === 'trade_receivables' && q.value === 28.40085));
   } finally { await t.close(); }
 });

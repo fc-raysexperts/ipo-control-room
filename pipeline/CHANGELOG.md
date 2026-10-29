@@ -1,5 +1,13 @@
 # Changelog (data room reader)
 
+## 1.2.6 - 29 Oct 2026
+
+Found in the result of the first OCR run (run 11: 95 files and 350 pages read, 458 figures confirmed). The inbox showed 189 figures parked as "the number is not inside the quote", up from 41. Only the changed files are in this update; extract it over the project root (version 1.2.5 must already be there).
+
+* **Numbers written with international grouping are one number.** The audited statements of 2019 to 2024 print 284,008,500 where the Indian form is 28,40,08,500. The number check cut the first into 284,008 and 500, so a correct figure of 28.40085 crore was "not inside its quote" and was parked. Measured on the 189 parked items: 137 of them were correct figures parked for this reason (about 105 of them scanned pages whose quote OCR had found, and 44 figures that had been stored before version 1.2.4 re-checked them). Both ways of grouping now give one number. A piece of a number is still not a number: 284,008 is not 284,008,500, and a really wrong figure is still caught (an other income of Rs 10 against 12,338,687, a sanctioned limit of 1.8 crore against Rs 18,00,00,000).
+* **One-time repair, from the saved results (no Gemini call, no new reading).** At the next run the saved figures are checked again: figures parked for that reason that now pass are confirmed, and the stored figures are rebuilt. A figure that was confirmed only through a piece of an international number is parked. The run log shows "Checked saved figures again for numbers written like 284,008,500 (version 1.2.6)" with the counts. About 137 figures are expected to be confirmed; the exact count is in that line.
+* Tests: 181.
+
 ## 1.2.5 - 29 Oct 2026
 
 Only the changed files are in this update; extract it over the project root (version 1.2.4 must already be there). The 313 figures that came from scanned pages were all waiting in the inbox because a scan has no text to check a quote against; this update reads those pages with free OCR. It also makes the schedule less dependent on when GitHub starts a run.

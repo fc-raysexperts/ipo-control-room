@@ -309,6 +309,46 @@ export async function recheckStrict(store, files) {
   return { demoted, promoted, files: touched, requeued: Object.keys(changed).length };
 }
 
+// Version 1.2.6 reads numbers printed with international grouping (284,008,500) as ONE number. Before, they were cut into 284,008 and 500,
+// so a correct figure of 28.40085 crore was "not inside its quote" and was parked, in the checked scanned pages and also in
+// figures that had been confirmed before (the check of version 1.2.4 parked 44 of those). Once, from the saved results (no Gemini call,
+// no new reading): figures parked for that reason that now pass are confirmed again, and a figure that is confirmed only through a
+// piece of an international number is parked. The stored figures are rebuilt.
+export async function recheckGrouped(store, files) {
+  const done = (await store.get('migrated')) || {};
+  if (done.group1) return { demoted: 0, promoted: 0, files: 0, skipped: true };
+  const retry = !!done.group1Started; // an earlier attempt stopped half way: its saved results are already corrected, the stored figures may not be
+  if (!retry) await store.set('migrated', { ...done, group1Started: new Date().toISOString() });
+  const list = Object.values(files).filter((r) => r.status === 'done' && !(r.kind === 'zip' || r.kind === 'rar')).sort(cmp);
+  let demoted = 0, promoted = 0, touched = 0;
+  for (let i = 0; i < list.length; i += 100) {
+    const part = list.slice(i, i + 100);
+    const res = await store.mget(part.map((r) => `res:${r.id}`));
+    for (let j = 0; j < part.length; j++) {
+      const x = res[j];
+      if (!x || !Array.isArray(x.facts)) continue;
+      let n = 0;
+      for (const f of x.facts) {
+        const def = METRICS[f.metric];
+        if (!def || typeof f.rawValue !== 'number') continue;
+        const q = String(f.quote || '');
+        const pure = def.kind === 'percent' && /\bpure\b/i.test(q);
+        const inQuote = valueInQuote(f.rawValue, q, def.kind === 'money' ? f.rawUnit : undefined) || (pure && valueInQuote(f.rawValue / 100, q));
+        if (f.status === 'verified' && !inQuote && q.length < 290) { f.status = 'unverified'; f.reason = 'value_not_in_quote'; demoted++; n++; } // (a clipped quote may have lost the number: left alone)
+        else if (f.status === 'unverified' && f.reason === 'value_not_in_quote' && inQuote) { f.status = 'verified'; f.reason = null; promoted++; n++; }
+      }
+      if (n) {
+        crossCheck(x.facts); // a figure that is confirmed again still has to add up with its neighbours
+        await store.set(`res:${x.id}`, x);
+        touched++;
+      }
+    }
+  }
+  if (demoted || promoted || retry) await rebuild(store);
+  await store.set('migrated', { ...((await store.get('migrated')) || {}), group1: new Date().toISOString(), group1Demoted: demoted, group1Promoted: promoted, group1Files: touched });
+  return { demoted, promoted, files: touched };
+}
+
 // ---------- scanned pages: the free OCR check (version 1.2.5) ----------
 // A figure read from a scanned page cannot be checked against a text layer (there is none), so it used to wait in the inbox.
 // Now the page is read by OCR (tesseract, free, on the GitHub machine, no Gemini call) and the quote is looked for in that text.
@@ -472,6 +512,14 @@ export async function runQueue(ctx) {
       if (sc.demoted || sc.promoted || sc.requeued) log(`Checked saved figures with the improved quote check (version 1.2.4): ${sc.demoted} parked again, ${sc.promoted} now confirmed; ${sc.requeued} file(s) put back in the queue.`);
     } catch (e) {
       log(`WARNING: the one-time check of saved figures failed (${String(e.message || e).slice(0, 200)}); it will be tried again at the next run.`);
+    }
+  }
+  if (!ctx.resolver) {
+    try {
+      const gc = await recheckGrouped(store, files);
+      if (gc.demoted || gc.promoted) log(`Checked saved figures again for numbers written like 284,008,500 (version 1.2.6): ${gc.promoted} now confirmed, ${gc.demoted} parked (${gc.files} file(s)).`);
+    } catch (e) {
+      log(`WARNING: the one-time check of saved figures (version 1.2.6) failed (${String(e.message || e).slice(0, 200)}); it will be tried again at the next run.`);
     }
   }
   const requeued = await requeueFormFiles(store, files);

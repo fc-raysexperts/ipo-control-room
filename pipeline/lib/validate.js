@@ -198,7 +198,10 @@ export function ocrQuoteFound(idx, quote) {
 // are never numbers of their own, because otherwise "50,00,000" would also contain a "50" and a figure of 50 crore would be
 // "found" in a quote about 5 crore. Outside grouped numbers every run of digits is a number, which is what table rows pasted as
 // comma separated cells ("1201770100895458,90000,NAME") need: there a comma does not mean thousands.
-const GROUPED = /(?<!\d|\d,)(?:\d{1,3}(?:,\d{2})*,\d{3}|\d{1,3}(?:,\d{3})+)(?:\.\d+)?(?!\d)/g;
+// Both ways of grouping are one number: Indian (12,34,56,789) and international (123,456,789). The international form is tried
+// first because the Indian pattern would also match its first piece ("123,456") and leave "789" behind (found in version 1.2.6:
+// every figure of a statement printed as 284,008,500 was parked as "the number is not inside the quote").
+const GROUPED = /(?<!\d|\d,)(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?(?!\d)/g;
 export function numberTokens(text) {
   const out = [];
   const rest = String(text == null ? '' : text).replace(GROUPED, (m) => { out.push(parseFloat(m.replace(/,/g, ''))); return ' '; });

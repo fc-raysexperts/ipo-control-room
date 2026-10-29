@@ -493,3 +493,28 @@ test('version 1.2.5: in the loose matches too, every number of the quote must be
   // the loose word match no longer lets a quote through with a number that is nowhere on the page
   assert.equal(quoteFound(norm('Reserves and Surplus 22 16 71 105 17 02 45 201 and more'), 'Reserves and Surplus 22,16,71,105 17,02,45,299'), false);
 });
+
+test('version 1.2.6: a number with international grouping (284,008,500) is ONE number, like the Indian form (28,40,08,500)', () => {
+  assert.deepEqual(numberTokens('Trade receivable 284,008,500'), [284008500]);
+  assert.deepEqual(numberTokens('Nidhi Gupta 1,350,000'), [1350000]);
+  assert.deepEqual(numberTokens('Total Expenses | 3,650,946.47 | 3,515,479.59'), [3650946.47, 3515479.59]);
+  assert.deepEqual(numberTokens('Net Cash used (38,437,357)'), [38437357]);
+  assert.deepEqual(numberTokens('Trade receivable 28,40,08,500'), [284008500]);
+  assert.deepEqual(numberTokens('Rs. 5,00,00,000 divided into 50,00,000 shares'), [50000000, 5000000]);
+  assert.deepEqual(numberTokens('1201770100895458,90000,NAME'), [1201770100895458, 90000], 'table cells are still separate numbers');
+  // the figure is in the quote when the quote is written in either way
+  assert.equal(valueInQuote(28.40085, '(c) Trade receivable 284,008,500', 'INR_crore'), true);
+  assert.equal(valueInQuote(28.40085, '(c) Trade receivable 28,40,08,500', 'INR_crore'), true);
+  assert.equal(valueInQuote(1350000, 'Nidhi Gupta 1,350,000', 'shares'), true);
+  assert.equal(valueInQuote(0.272202, '2,722,024.55 | 2,706,816.91', 'INR_crore'), true);
+  assert.equal(valueInQuote(3.843736, 'Net Cash used in Investing Activities(B) (38,437,357)', 'INR_crore'), true, 'the sign is not part of the quote');
+  // and a piece of it is still not the figure
+  assert.equal(valueInQuote(0.0284008, 'Trade receivable 284,008,500', 'INR_crore'), false);
+  assert.equal(valueInQuote(284008, 'Trade receivable 284,008,500', 'INR'), false, 'the 284,008 inside 284,008,500');
+  assert.equal(valueInQuote(0.000001, 'Other Income 12,338,687', 'INR_crore'), false, 'a really wrong figure is still caught');
+  assert.equal(valueInQuote(1.8, 'Sanctioned Amount : Rs.18,00,00,000/-', 'INR_crore'), false, '18 crore is not 1.8 crore');
+  // a quote written with international grouping is found on a page written the same way
+  const page = pageIndex('Trade receivable 284,008,500 261,119,300\nRevenue From Operations 329,066,203');
+  assert.equal(quoteFoundOnPage(page, 'Revenue From Operations 329,066,203', true), true);
+  assert.equal(quoteFoundOnPage(page, 'Revenue From Operations 329,066,204', true), false);
+});
