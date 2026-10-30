@@ -42,6 +42,7 @@ function printSummary(s) {
     `Waiting work needs about ${s.pendingCalls} more calls, i.e. about ${s.daysLeft} more day(s) at ${s.dailyCap} a day`,
     ...(s.ocr && s.ocr.unavailable ? [`Scanned-page check could not run: ${s.ocr.unavailable}`] : []),
     ...(s.ocr && s.ocr.files ? [`Scanned-page check (free OCR): ${s.ocr.files} file(s) looked at, ${s.ocr.pages} page(s) read, ${s.ocr.confirmed} figure(s)/entries confirmed, ${s.ocr.noMatch + s.ocr.noText} not confirmed${s.ocr.filesLeft ? `; ${s.ocr.filesLeft} file(s) wait for the next run` : ''}`] : []),
+    ...(s.repairs && s.repairs.length ? s.repairs.map((m) => `One-time check: ${m}`) : []),
     `Stored: ${s.factsStored} figures, ${s.recordsStored} register entries, ${s.notesStored ?? 0} notes, ${s.inbox} items in the inbox`,
     ...(s.inboxByReason && s.inboxByReason.length ? ['Inbox by reason:', ...s.inboxByReason.map((x) => `  ${x.count} x ${x.label}`)] : []),
     ...(s.withdrawn ? [`Withdrawn because the file left Drive: ${s.withdrawn}`] : []),

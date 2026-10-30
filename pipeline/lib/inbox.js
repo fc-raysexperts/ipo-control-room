@@ -9,6 +9,7 @@ const REASON_WORDS = {
   ocr_no_match: 'scanned page: the quote was not found in the text read from the page (check the page by eye)',
   ocr_no_text: 'scanned page that could not be read by OCR (faint, handwritten or very low quality)',
   value_not_in_quote: 'the number is not inside the quote',
+  period_doubtful: 'the financial year looks wrong for this document (the file is read again to correct it)',
   low_confidence: 'Gemini was not sure',
   arithmetic_mismatch: 'figures do not add up',
 };

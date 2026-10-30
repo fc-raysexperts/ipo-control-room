@@ -10,7 +10,7 @@ import { RECIPES, METRICS, buildSchema } from './recipes.js';
 import { SYSTEM, userText } from './prompt.js';
 import { GeminiError, parseJsonAnswer } from './gemini.js';
 import { DailyCapReached } from './limiter.js';
-import { validateAnswer, mergeResults, valueInQuote, crossCheck, couldBeRelaxed, pageIndex, quoteFoundOnPage, ocrQuoteFound } from './validate.js';
+import { validateAnswer, mergeResults, valueInQuote, crossCheck, couldBeRelaxed, pageIndex, quoteFoundOnPage, ocrQuoteFound, fixPeriod } from './validate.js';
 import { pdfPageTexts, pdfPageCount, hasPdfHeader, unwrapSigned } from './pdf.js';
 import { ocrTools, ocrPdfPages, ocrImage } from './ocr.js';
 import { Resolver } from './resolve.js';
@@ -314,12 +314,12 @@ export async function recheckStrict(store, files) {
 // figures that had been confirmed before (the check of version 1.2.4 parked 44 of those). Once, from the saved results (no Gemini call,
 // no new reading): figures parked for that reason that now pass are confirmed again, and a figure that is confirmed only through a
 // piece of an international number is parked. The stored figures are rebuilt.
-export async function recheckGrouped(store, files) {
+export async function recheckGrouped(store, files, tag = 'group1') {
   const done = (await store.get('migrated')) || {};
-  if (done.group1) return { demoted: 0, promoted: 0, files: 0, skipped: true };
-  const retry = !!done.group1Started; // an earlier attempt stopped half way: its saved results are already corrected, the stored figures may not be
-  if (!retry) await store.set('migrated', { ...done, group1Started: new Date().toISOString() });
-  const list = Object.values(files).filter((r) => r.status === 'done' && !(r.kind === 'zip' || r.kind === 'rar')).sort(cmp);
+  if (done[tag]) return { demoted: 0, promoted: 0, files: 0, skipped: true };
+  const retry = !!done[`${tag}Started`]; // an earlier attempt stopped half way: its saved results are already corrected, the stored figures may not be
+  if (!retry) await store.set('migrated', { ...done, [`${tag}Started`]: new Date().toISOString() });
+  const list = Object.values(files).filter((r) => (r.status === 'done' || r.status === 'pending') && !(r.kind === 'zip' || r.kind === 'rar')).sort(cmp);
   let demoted = 0, promoted = 0, touched = 0;
   for (let i = 0; i < list.length; i += 100) {
     const part = list.slice(i, i + 100);
@@ -345,8 +345,81 @@ export async function recheckGrouped(store, files) {
     }
   }
   if (demoted || promoted || retry) await rebuild(store);
-  await store.set('migrated', { ...((await store.get('migrated')) || {}), group1: new Date().toISOString(), group1Demoted: demoted, group1Promoted: promoted, group1Files: touched });
+  await store.set('migrated', { ...((await store.get('migrated')) || {}), [tag]: new Date().toISOString(), [`${tag}Demoted`]: demoted, [`${tag}Promoted`]: promoted, [`${tag}Files`]: touched });
   return { demoted, promoted, files: touched };
+}
+
+// Version 1.2.7, one time. (1) Puts the saved figures of files that wait to be read again back into the store (version 1.2.6 took them
+// out by mistake). (2) Corrects the year of figures whose quote states the period (MCA e-forms). (3) Parks the figures still labelled
+// with the year the old prompt used as its example ("FY2025-26") in documents dated before that year ended, and puts those files back
+// in the queue, so that the improved prompt reads them again.
+const COPIED_YEAR = 'FY2025-26';
+const endedBeforeCopiedYear = (d) => {
+  const m = /^(\d{4})(?:-(\d{2}))?/.exec(String(d || ''));
+  if (!m) return false;
+  const y = +m[1], mo = m[2] ? +m[2] : 0;
+  return y < 2026 || (y === 2026 && mo >= 1 && mo <= 2); // a document dated March 2026 or later may really cover FY2025-26
+};
+export async function recheckPeriods(store, files) {
+  const done = (await store.get('migrated')) || {};
+  if (done.period1) return { fixed: 0, parked: 0, requeued: 0, restored: 0, files: 0, skipped: true };
+  const retry = !!done.period1Started;
+  if (!retry) await store.set('migrated', { ...done, period1Started: new Date().toISOString() });
+  const list = Object.values(files).filter((r) => (r.status === 'done' || r.status === 'pending') && !(r.kind === 'zip' || r.kind === 'rar')).sort(cmp);
+  let fixed = 0, parked = 0, touched = 0, waiting = 0;
+  const changed = {};
+  for (let i = 0; i < list.length; i += 100) {
+    const part = list.slice(i, i + 100);
+    const res = await store.mget(part.map((r) => `res:${r.id}`));
+    for (let j = 0; j < part.length; j++) {
+      const x = res[j], rec = part[j];
+      if (!x || !Array.isArray(x.facts)) continue;
+      if (rec.status === 'pending') waiting++;
+      let n = 0, doubtful = 0;
+      for (const f of x.facts) {
+        const p = fixPeriod(f.period, f.quote);
+        if (p !== f.period) {
+          f.periodWas = f.period; f.period = p;
+          f.key = [f.metric, p, ...String(f.key || '').split('|').slice(2)].join('|');
+          fixed++; n++;
+        }
+        if (f.period === COPIED_YEAR && endedBeforeCopiedYear(x.doc && x.doc.date)) {
+          doubtful++;
+          if (f.status === 'verified') { f.status = 'unverified'; f.reason = 'period_doubtful'; parked++; n++; }
+        }
+      }
+      if (n) { crossCheck(x.facts); await store.set(`res:${x.id}`, x); touched++; }
+      if (doubtful && rec.status === 'done') {
+        changed[rec.id] = { ...rec, status: 'pending', tries: 0, error: null, permanent: false, doneAt: null, calls: 0, counts: null, nWindows: undefined,
+          docType: null, docDate: null, entity: null, title: null, summary: '', readable: undefined, partial: false,
+          note: 'Put back in the queue: some figures carried a financial year that does not fit the document (version 1.2.7)' };
+      }
+    }
+  }
+  if (fixed || parked || waiting || retry) await rebuild(store); // also brings back the figures of files that wait to be read again
+  // Two money figures of the same rank that differ by exactly 100 point to a unit the model could not write down before ("Amount in
+  // hundreds"; found in the accounts PDF of FY2022-23, whose figures were stored 100 times too small). Both files are read again.
+  const hundreds = new Set();
+  try {
+    const r = await loadResolver(store);
+    for (const it of r.inbox) {
+      if (it.kind !== 'conflict' || it.unit !== 'INR_crore' || !it.current || !it.source) continue;
+      const a = Math.abs(it.value), b = Math.abs(it.current.value);
+      if (!(a > 0 && b > 0) || Math.abs(Math.max(a, b) / Math.min(a, b) / 100 - 1) > 2e-3) continue;
+      for (const id of [it.source.fileId, it.current.source && it.current.source.fileId]) if (id) hundreds.add(id);
+    }
+  } catch { /* the check is optional; the conflicts stay in the inbox */ }
+  for (const id of hundreds) {
+    const rec = files[id];
+    if (!rec || rec.status !== 'done' || (rec.kind === 'zip' || rec.kind === 'rar')) continue;
+    changed[id] = { ...rec, status: 'pending', tries: 0, error: null, permanent: false, doneAt: null, calls: 0, counts: null, nWindows: undefined,
+      docType: null, docDate: null, entity: null, title: null, summary: '', readable: undefined, partial: false,
+      note: 'Put back in the queue: its figures differ by exactly 100 from another source (a statement "in hundreds"), read again with the new unit (version 1.2.7)' };
+  }
+  if (Object.keys(changed).length) await store.hset('files', changed);
+  Object.assign(files, changed);
+  await store.set('migrated', { ...((await store.get('migrated')) || {}), period1: new Date().toISOString(), period1Fixed: fixed, period1Parked: parked, period1Requeued: Object.keys(changed).length, period1Restored: waiting });
+  return { fixed, parked, requeued: Object.keys(changed).length, restored: waiting, files: touched };
 }
 
 // ---------- scanned pages: the free OCR check (version 1.2.5) ----------
@@ -498,10 +571,12 @@ export async function runQueue(ctx) {
   const startedAt = now();
   const deadline = ctx.deadline ?? startedAt + cfg.runBudgetMinutes * 60000;
   const files = await store.hgetall('files');
+  const repairs = []; // what the one-time checks did in this run: logged, and shown in the run summary
+  const note = (m) => { log(m); repairs.push(m); };
   if (!ctx.resolver) {
     try {
       const rc = await recheckParked(store, files);
-      if (rc.fixed || rc.requeued) log(`Checked parked figures again: ${rc.fixed} now confirmed (${rc.files} file(s)); ${rc.requeued} e-form file(s) put back in the queue.`);
+      if (rc.fixed || rc.requeued) note(`Checked parked figures again: ${rc.fixed} now confirmed (${rc.files} file(s)); ${rc.requeued} e-form file(s) put back in the queue.`);
     } catch (e) {
       log(`WARNING: the one-time re-check of parked figures failed (${String(e.message || e).slice(0, 200)}); it will be tried again at the next run.`);
     }
@@ -509,7 +584,7 @@ export async function runQueue(ctx) {
   if (!ctx.resolver) {
     try {
       const sc = await recheckStrict(store, files);
-      if (sc.demoted || sc.promoted || sc.requeued) log(`Checked saved figures with the improved quote check (version 1.2.4): ${sc.demoted} parked again, ${sc.promoted} now confirmed; ${sc.requeued} file(s) put back in the queue.`);
+      if (sc.demoted || sc.promoted || sc.requeued) note(`Checked saved figures with the improved quote check (version 1.2.4): ${sc.demoted} parked again, ${sc.promoted} now confirmed; ${sc.requeued} file(s) put back in the queue.`);
     } catch (e) {
       log(`WARNING: the one-time check of saved figures failed (${String(e.message || e).slice(0, 200)}); it will be tried again at the next run.`);
     }
@@ -517,9 +592,25 @@ export async function runQueue(ctx) {
   if (!ctx.resolver) {
     try {
       const gc = await recheckGrouped(store, files);
-      if (gc.demoted || gc.promoted) log(`Checked saved figures again for numbers written like 284,008,500 (version 1.2.6): ${gc.promoted} now confirmed, ${gc.demoted} parked (${gc.files} file(s)).`);
+      if (gc.demoted || gc.promoted) note(`Checked saved figures again for numbers written like 284,008,500 (version 1.2.6): ${gc.promoted} now confirmed, ${gc.demoted} parked (${gc.files} file(s)).`);
     } catch (e) {
       log(`WARNING: the one-time check of saved figures (version 1.2.6) failed (${String(e.message || e).slice(0, 200)}); it will be tried again at the next run.`);
+    }
+  }
+  if (!ctx.resolver) {
+    try {
+      const g2 = await recheckGrouped(store, files, 'group2'); // same check again with the number reader of 1.2.7 (first group of three digits, 184,46,18,140)
+      if (g2.demoted || g2.promoted) note(`Checked saved figures again for numbers written like 184,46,18,140 (version 1.2.7): ${g2.promoted} now confirmed, ${g2.demoted} parked (${g2.files} file(s)).`);
+    } catch (e) {
+      log(`WARNING: the one-time check of saved figures (version 1.2.7, numbers) failed (${String(e.message || e).slice(0, 200)}); it will be tried again at the next run.`);
+    }
+  }
+  if (!ctx.resolver) {
+    try {
+      const pc = await recheckPeriods(store, files);
+      if (pc.fixed || pc.parked || pc.requeued || pc.restored) note(`Checked saved figures for the financial year (version 1.2.7): ${pc.fixed} year(s) corrected from the document, ${pc.parked} figure(s) parked, ${pc.requeued} file(s) put back in the queue; the saved figures of ${pc.restored} file(s) waiting to be read again are back in the store.`);
+    } catch (e) {
+      log(`WARNING: the one-time check of saved figures (version 1.2.7) failed (${String(e.message || e).slice(0, 200)}); it will be tried again at the next run.`);
     }
   }
   const requeued = await requeueFormFiles(store, files);
@@ -816,7 +907,7 @@ export async function runQueue(ctx) {
     factsStored: Object.keys(resolver.facts).length, inbox: resolver.inbox.length, inboxByReason: inboxBreakdown(resolver.inbox).slice(0, 12), notesStored: Object.keys(resolver.notes).length,
     recordsStored: Object.values(resolver.records).reduce((a, m) => a + Object.keys(m).length, 0),
     partial: stats.partial, failures: stats.failures.slice(0, 50), nextQuotaReset: istString(nextPacificReset(now())),
-    ocr,
+    ocr, repairs,
   };
   await store.set('lastrun', summary);
   if (fatal) throw Object.assign(new FatalError(stopReason), { summary });
@@ -834,7 +925,9 @@ export async function retryFailed(store) {
 // Re-applies every saved result with the current rules, using no Gemini calls.
 export async function rebuild(store) {
   const files = await store.hgetall('files');
-  const done = Object.values(files).filter((r) => r.status === 'done' && !(r.kind === 'zip' || r.kind === 'rar')).sort(cmp);
+  // A file that waits to be read again (edited in Drive, or put back in the queue by a check) keeps its old figures until the new
+  // reading replaces them; only files that are gone have their figures taken out. (Version 1.2.6 left such files out by mistake.)
+  const done = Object.values(files).filter((r) => (r.status === 'done' || r.status === 'pending' || r.status === 'failed') && !(r.kind === 'zip' || r.kind === 'rar')).sort(cmp);
   const resolver = new Resolver({});
   let n = 0;
   for (let i = 0; i < done.length; i += 100) {

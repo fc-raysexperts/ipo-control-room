@@ -2,7 +2,7 @@
 // appear in one kind of document. Gemini may only answer with ids from this file, so the code always knows
 // where each answer belongs. To ask for more, add an id here; nothing else needs to change.
 
-export const UNITS = ['INR', 'INR_thousand', 'INR_lakh', 'INR_million', 'INR_crore', 'shares', 'percent', 'count', 'other'];
+export const UNITS = ['INR', 'INR_hundred', 'INR_thousand', 'INR_lakh', 'INR_million', 'INR_crore', 'shares', 'percent', 'count', 'other'];
 
 export const DOC_TYPES = [
   'audited_financials', 'financial_other', 'tax_return', 'valuation_report', 'loan_agreement', 'sanction_letter',
@@ -124,7 +124,7 @@ export const RECIPES = {
     title: 'Financial statements, tax returns and valuation',
     metrics: [...FIN, ...CAP, ...VAL],
     records: ['contingent_liability', 'loan_facility', 'other_record'],
-    guide: 'Report each headline number once per period, company and scope. period is "FY2025-26" for a financial year, or a full date YYYY-MM-DD for a balance-sheet date. entity is the company the statements belong to. scope is "standalone" or "consolidated". Prefer the main statements over the notes. Report contingent liabilities and borrowing details as records.',
+    guide: 'Report each headline number once per period, company and scope. period is the financial year the statements cover (written as in rule 4, from the dates printed in the document), or a full date YYYY-MM-DD for a balance-sheet date. entity is the company the statements belong to. scope is "standalone" or "consolidated". Prefer the main statements over the notes. Report contingent liabilities and borrowing details as records.',
     notes: 'auditor opinion (clean or qualified), emphasis of matter, CARO remarks, going-concern remarks, related-party transactions in words, changes in accounting policy, contingent liabilities in words, events after the balance-sheet date, covenant or default remarks, segment information in words.',
   },
   debt: {

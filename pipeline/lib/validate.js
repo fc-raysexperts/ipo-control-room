@@ -5,6 +5,10 @@ import { METRICS, RECORD_TYPES, DOC_TYPES, UNITS, NOTE_TOPICS } from './recipes.
 import { sha1 } from './util.js';
 
 const TO_CRORE = { INR: 1e-7, INR_thousand: 1e-4, INR_lakh: 1e-2, INR_million: 0.1, INR_crore: 1 };
+// The units a figure may be given in. "Hundreds" (statements headed "Amount in hundreds") is only ever a unit the model
+// declares: it is NOT one of the other writings tried when a figure is looked for in its quote (TO_CRORE), because that would
+// make a figure 100 times too big match a quote about 100 times less - exactly the error the check exists to catch.
+const UNIT_FACTOR = { ...TO_CRORE, INR_hundred: 1e-5 };
 const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
 
 // ---------- text matching ----------
@@ -200,8 +204,9 @@ export function ocrQuoteFound(idx, quote) {
 // comma separated cells ("1201770100895458,90000,NAME") need: there a comma does not mean thousands.
 // Both ways of grouping are one number: Indian (12,34,56,789) and international (123,456,789). The international form is tried
 // first because the Indian pattern would also match its first piece ("123,456") and leave "789" behind (found in version 1.2.6:
-// every figure of a statement printed as 284,008,500 was parked as "the number is not inside the quote").
-const GROUPED = /(?<!\d|\d,)(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})(?:\.\d+)?(?!\d)/g;
+// every figure of a statement printed as 284,008,500 was parked as "the number is not inside the quote"). The first group of the
+// Indian form may have three digits (e-form text prints 184,46,18,140); 1.2.6 only allowed two and parked those figures.
+const GROUPED = /(?<!\d|\d,)(?:\d{1,3}(?:,\d{3})+|\d{1,3}(?:,\d{2})*,\d{3})(?:\.\d+)?(?!\d)/g;
 export function numberTokens(text) {
   const out = [];
   const rest = String(text == null ? '' : text).replace(GROUPED, (m) => { out.push(parseFloat(m.replace(/,/g, ''))); return ' '; });
@@ -219,8 +224,8 @@ export function valueInQuote(value, quote, unit) {
   const same = (a, b) => Math.abs(a - b) <= Math.max(1e-9, Math.abs(b) * 1e-9);
   const r2 = (x) => Math.round(x * 100) / 100;
   if (nums.some((n) => same(n, v) || r2(n) === r2(v))) return true;
-  if (unit && unit in TO_CRORE && v > 0) {
-    const vc = v * TO_CRORE[unit];
+  if (unit && unit in UNIT_FACTOR && v > 0) {
+    const vc = v * UNIT_FACTOR[unit];
     const tol = Math.max(5e-7, vc * 1e-9);
     for (const f of Object.values(TO_CRORE)) if (nums.some((n) => Math.abs(n * f - vc) <= tol)) return true;
     const big = nums.filter((n) => n >= 1000).slice(0, 8);
@@ -275,6 +280,30 @@ export function normPeriod(x) {
   }
   if ((m = /^(\d{4})\s*[-–/]\s*(\d{2})$/.exec(s)) && +m[2] === (+m[1] + 1) % 100 && validYear(+m[1])) return `FY${m[1]}-${m[2]}`;
   return normDate(s);
+}
+
+// MCA e-forms (XBRL) print the exact period next to every figure: "Revenue [2022-04-01 to 2023-03-31]: 329066203 INR" for a
+// year, "ShareholdersFunds [at 2023-03-31]: 272202455 INR" for a date. Versions before 1.2.7 told the model "FY2025-26" as the
+// example of a year, and it copied that onto the profit-and-loss figures of old filings. Where the quote itself states the
+// period, the quote is the evidence and wins. Only a whole Indian financial year (1 April to 31 March) is used.
+export function periodFromQuote(quote) {
+  const s = String(quote == null ? '' : quote);
+  const marks = s.match(/\[[^\]]*\d{4}-\d{2}-\d{2}[^\]]*\]/g) || [];
+  if (marks.length !== 1) return null; // none, or several periods in one quote: nothing safe to say
+  let m = /\[\s*(\d{4})-(\d{2})-(\d{2})\s+to\s+(\d{4})-(\d{2})-(\d{2})\s*\]/i.exec(marks[0]);
+  if (m) {
+    const y = +m[1];
+    return m[2] === '04' && m[3] === '01' && +m[4] === y + 1 && m[5] === '03' && m[6] === '31' && validYear(y) ? `FY${y}-${String(y + 1).slice(-2)}` : null;
+  }
+  m = /\[\s*at\s+(\d{4}-\d{2}-\d{2})\s*\]/i.exec(marks[0]);
+  return m ? normDate(m[1]) : null;
+}
+// The period to store: the one the quote states when it states one of the same kind (a year for a year, a date for a date).
+export function fixPeriod(period, quote) {
+  const q = periodFromQuote(quote);
+  if (!q || !period || q === period) return period;
+  const isYear = (x) => /^FY\d{4}-\d{2}$/.test(x);
+  return isYear(q) === isYear(period) ? q : period;
 }
 
 // ---------- privacy ----------
@@ -380,17 +409,18 @@ export function validateAnswer(parsed, { recipe, prep, win }) {
     if (!def || !recipe.metrics.includes(f.metric)) { rejected.push({ why: 'metric_not_allowed', item: f }); continue; }
     if (!UNITS.includes(f.unit) || typeof f.value !== 'number' || !Number.isFinite(f.value)) { rejected.push({ why: 'bad_value_or_unit', item: f }); continue; }
     const money = def.kind === 'money', pershare = def.kind === 'pershare';
-    const unitOk = money ? f.unit in TO_CRORE : pershare ? f.unit === 'INR' : def.kind === 'percent' ? f.unit === 'percent' : def.kind === 'quantity' ? f.unit === 'other' : ['count', 'shares'].includes(f.unit);
+    const unitOk = money ? f.unit in UNIT_FACTOR : pershare ? f.unit === 'INR' : def.kind === 'percent' ? f.unit === 'percent' : def.kind === 'quantity' ? f.unit === 'other' : ['count', 'shares'].includes(f.unit);
     if (!unitOk) { rejected.push({ why: 'unit_mismatch', item: f }); continue; }
-    const period = normPeriod(f.period);
-    if (!period) { rejected.push({ why: 'bad_period', item: f }); continue; }
+    const period0 = normPeriod(f.period);
+    if (!period0) { rejected.push({ why: 'bad_period', item: f }); continue; }
+    const period = fixPeriod(period0, f.quote);
     const scope = f.scope ? clip(f.scope, 120).toLowerCase() : null;
     const entity = canonEntity(f.entity) || doc.entity || 'unspecified';
     if (['shares_held', 'holding_percent', 'sanctioned_limit', 'outstanding_amount', 'interest_rate_percent'].includes(f.metric) && !scope) {
       rejected.push({ why: 'scope_required', item: f }); continue;
     }
     let value = f.value, unit = f.unit;
-    if (money) { value = Math.round(f.value * TO_CRORE[f.unit] * 1e6) / 1e6; unit = 'INR_crore'; }
+    if (money) { value = Math.round(f.value * UNIT_FACTOR[f.unit] * 1e6) / 1e6; unit = 'INR_crore'; }
     let sane = true;
     if (def.kind === 'percent' && (value < 0 || value > 100)) sane = false;
     if (def.kind === 'count' && (value < 0 || value > 1e11 || !Number.isInteger(value))) sane = false;
@@ -413,6 +443,7 @@ export function validateAnswer(parsed, { recipe, prep, win }) {
       kind: 'fact', key: `${f.metric}|${period}|${entityKey(entity)}|${scope || 'unspecified'}`, metric: f.metric, period, entity, scope: scope || 'unspecified',
       value, unit, rawValue: f.value, rawUnit: f.unit, page, quote: clip(f.quote, 300),
       confidence: ['high', 'medium', 'low'].includes(f.confidence) ? f.confidence : 'low', status, reason,
+      ...(period !== period0 ? { periodWas: period0 } : {}),
     });
   }
   crossCheck(facts);
@@ -433,7 +464,7 @@ export function validateAnswer(parsed, { recipe, prep, win }) {
     const date = normDate(r.date);
     const reference = r.reference ? clip(r.reference, 120) : null;
     let amountCrore = null;
-    if (typeof r.amount === 'number' && Number.isFinite(r.amount) && r.amount_unit in TO_CRORE) amountCrore = Math.round(r.amount * TO_CRORE[r.amount_unit] * 1e6) / 1e6;
+    if (typeof r.amount === 'number' && Number.isFinite(r.amount) && r.amount_unit in UNIT_FACTOR) amountCrore = Math.round(r.amount * UNIT_FACTOR[r.amount_unit] * 1e6) / 1e6;
     const v = verify(r.page, r.quote);
     const status = v.ok ? 'verified' : 'unverified';
     const idBase = `${r.type}|${(reference ? norm(reference) : norm(title))}|${date || ''}`;

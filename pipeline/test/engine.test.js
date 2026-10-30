@@ -8,7 +8,7 @@ import { FileStore, RedisStore } from '../lib/store.js';
 import { Limiter } from '../lib/limiter.js';
 import { Drive } from '../lib/drive.js';
 import { Gemini } from '../lib/gemini.js';
-import { discover, runQueue, retryFailed, rebuild, loadResolver, requeueFormFiles, recheckParked, recheckStrict, recheckGrouped, requeueLockedFiles, FatalError } from '../lib/engine.js';
+import { discover, runQueue, retryFailed, rebuild, loadResolver, requeueFormFiles, recheckParked, recheckStrict, recheckGrouped, recheckPeriods, requeueLockedFiles, FatalError } from '../lib/engine.js';
 import { INBOX_COLUMNS, inboxRows, inboxBreakdown, inboxCountByFile } from '../lib/inbox.js';
 import { buildRows, toCsv, dailyProgress } from '../lib/manifest.js';
 import { fakeClock, makePdf, makeDocx, makeWorkbook, makeZip, makeXfaPdf, makeSignedEnvelope, FORM_XML, PNG, startMockDrive, startMockGemini, startMockRedis, interactionReply } from './helpers.js';
@@ -1320,5 +1320,149 @@ test('version 1.2.6: a run does the one-time check by itself, before anything el
     assert.ok((await t.store.get('migrated')).group1);
     const r = await loadResolver(t.store);
     assert.ok(Object.values(r.facts).some((q) => q.metric === 'trade_receivables' && q.value === 28.40085));
+  } finally { await t.close(); }
+});
+
+// ---------- version 1.2.7: files that wait to be read again keep their figures; the financial year is corrected once ----------
+test('version 1.2.7: rebuild keeps the saved figures of a file that waits to be read again, and takes out only files that are gone', async () => {
+  const seen = {};
+  const t = await setup({ nodes: await recheckNodes(), handler: recheckHandler(seen) });
+  try {
+    await disc(await t.mkCtx());
+    await run(await t.mkCtx());
+    const before = await loadResolver(t.store);
+    assert.ok(Object.values(before.facts).some((f) => f.source.fileId === 'sh7') && Object.values(before.facts).some((f) => f.source.fileId === 'sh'));
+    const files = await t.store.hgetall('files');
+    await t.store.hset('files', { sh7: { ...files.sh7, status: 'pending' }, sh: { ...files.sh, status: 'gone' } });
+    await rebuild(t.store);
+    const after = await loadResolver(t.store);
+    assert.ok(Object.values(after.facts).some((f) => f.metric === 'authorised_share_capital' && f.source.fileId === 'sh7'), 'the waiting file keeps its figures');
+    assert.ok(!Object.values(after.facts).some((f) => f.source.fileId === 'sh'), 'a file that is gone does not');
+  } finally { await t.close(); }
+});
+
+async function periodSetup() {
+  const seen = {};
+  const t = await setup({ nodes: await recheckNodes(), handler: recheckHandler(seen) });
+  await disc(await t.mkCtx());
+  await run(await t.mkCtx());
+  const sh = await t.store.get('res:sh');
+  const base = sh.facts.find((f) => f.metric === 'paid_up_share_capital' && f.status === 'verified');
+  const mk = (metric, period, quote, extra = {}) => ({ ...base, metric, scope: 'standalone', key: `${metric}|${period}|rpel|standalone`, period, value: 32.90662, rawValue: 32.90662, unit: 'INR_crore', rawUnit: 'INR_crore', quote, status: 'verified', reason: null, ...extra });
+  sh.doc = { ...sh.doc, date: '2023-09-07' };
+  sh.facts.push(
+    mk('revenue_from_operations', 'FY2025-26', 'RevenueFromOperations [2022-04-01 to 2023-03-31]: 329066203 INR', { rawValue: 329066203, rawUnit: 'INR' }),
+    mk('total_income', 'FY2025-26', 'Total income 37,37,91,815'),
+  );
+  await t.store.set('res:sh', sh);
+  const afs = await t.store.get('res:afs');
+  afs.doc = { ...afs.doc, date: '2026-06-30' };
+  afs.facts.push(mk('profit_after_tax', 'FY2025-26', 'Profit after tax Rs 47.58 crore'));
+  await t.store.set('res:afs', afs);
+  const files = await t.store.hgetall('files');
+  await t.store.hset('files', { sh7: { ...files.sh7, status: 'pending' } });
+  await t.store.set('migrated', { recheck1: 'x', formdata1: 'x', strict1: 'x', locked1: 'x', group1: 'x' });
+  return t;
+}
+
+test('version 1.2.7 one-time check: corrects the year the quote states, parks a wrong-looking example year in an old document and queues that file again, leaves a document dated after the year alone, brings back a waiting file', async () => {
+  const t = await periodSetup();
+  try {
+    const out = await recheckPeriods(t.store, await t.store.hgetall('files'));
+    assert.equal(out.fixed, 1, 'the e-form figure');
+    assert.equal(out.parked, 1, 'the plain figure in the 2023 document');
+    assert.equal(out.requeued, 1, 'that file is read again');
+    assert.equal(out.restored, 1, 'the waiting file');
+    const sh = await t.store.get('res:sh');
+    const rev = sh.facts.find((f) => f.metric === 'revenue_from_operations');
+    assert.equal(rev.period, 'FY2022-23'); assert.equal(rev.periodWas, 'FY2025-26'); assert.equal(rev.key, 'revenue_from_operations|FY2022-23|rpel|standalone'); assert.equal(rev.status, 'verified');
+    const inc = sh.facts.find((f) => f.metric === 'total_income');
+    assert.equal(inc.status, 'unverified'); assert.equal(inc.reason, 'period_doubtful'); assert.equal(inc.period, 'FY2025-26');
+    const afs = await t.store.get('res:afs');
+    assert.equal(afs.facts.find((f) => f.metric === 'profit_after_tax').status, 'verified', 'a document dated after the year ended is left alone');
+    const files = await t.store.hgetall('files');
+    assert.equal(files.sh.status, 'pending'); assert.equal(files.afs.status, 'done');
+    const r = await loadResolver(t.store);
+    const facts = Object.values(r.facts);
+    assert.ok(facts.some((f) => f.metric === 'revenue_from_operations' && f.period === 'FY2022-23' && f.value === 32.90662), 'stored under the right year');
+    assert.ok(!facts.some((f) => f.metric === 'revenue_from_operations' && f.period === 'FY2025-26'), 'no longer under the example year');
+    assert.ok(!facts.some((f) => f.metric === 'total_income'), 'the doubtful figure is not stored');
+    assert.ok(facts.some((f) => f.metric === 'profit_after_tax' && f.period === 'FY2025-26'));
+    assert.ok(facts.some((f) => f.metric === 'authorised_share_capital' && f.source.fileId === 'sh7'), 'the figures of the waiting file are back');
+    assert.ok(r.inbox.some((i) => i.kind === 'unverified_fact' && i.reason === 'period_doubtful'), 'and it is in the inbox until the file is read again');
+    const m = await t.store.get('migrated');
+    assert.ok(m.period1 && m.group1 === 'x'); assert.equal(m.period1Fixed, 1); assert.equal(m.period1Parked, 1); assert.equal(m.period1Requeued, 1); assert.equal(m.period1Restored, 1);
+    const again = await recheckPeriods(t.store, await t.store.hgetall('files'));
+    assert.equal(again.skipped, true, 'only once');
+  } finally { await t.close(); }
+});
+
+test('version 1.2.7: a run does the one-time check by itself, before reading anything, and the file that was queued again is read again', async () => {
+  const t = await periodSetup();
+  try {
+    const summary = await run(await t.mkCtx());
+    assert.ok(summary.repairs.some((x) => /financial year/.test(x) && /1 year\(s\) corrected/.test(x)), 'the run summary says what the one-time check did');
+    const m = await t.store.get('migrated');
+    assert.ok(m.period1 && m.group2); assert.equal(m.period1Requeued, 1); assert.equal(m.period1Restored, 1);
+    const files = await t.store.hgetall('files');
+    assert.equal(files.sh.status, 'done', 'read again in the same run');
+    assert.equal(files.sh7.status, 'done');
+    const r = await loadResolver(t.store);
+    assert.ok(!Object.values(r.facts).some((f) => f.metric === 'revenue_from_operations' && f.period === 'FY2025-26'));
+  } finally { await t.close(); }
+});
+
+test('version 1.2.7: the number check is run once more for figures like 184,46,18,140 that 1.2.6 parked, and only once', async () => {
+  const seen = {};
+  const t = await setup({ nodes: await recheckNodes(), handler: recheckHandler(seen) });
+  try {
+    await disc(await t.mkCtx());
+    await run(await t.mkCtx());
+    const sh = await t.store.get('res:sh');
+    const base = sh.facts.find((f) => f.metric === 'paid_up_share_capital' && f.status === 'verified');
+    sh.facts.push({ ...base, metric: 'total_assets', scope: 'standalone', key: 'total_assets|2015-03-31|rpel|standalone', period: '2015-03-31', value: 114.923333, rawValue: 1149233332, unit: 'INR_crore', rawUnit: 'INR',
+      quote: 'Total assets 114,92,33,332', status: 'unverified', reason: 'value_not_in_quote' });
+    sh.facts.push({ ...base, metric: 'current_assets', scope: 'standalone', key: 'current_assets|2015-03-31|rpel|standalone', period: '2015-03-31', value: 10.642201, rawValue: 106422015, unit: 'INR_crore', rawUnit: 'INR',
+      quote: 'Total current assets 106,42,20,150', status: 'unverified', reason: 'value_not_in_quote' }); // really ten times too small
+    await t.store.set('res:sh', sh);
+    await t.store.set('migrated', { recheck1: 'x', formdata1: 'x', strict1: 'x', locked1: 'x', group1: 'x' });
+    const out = await recheckGrouped(t.store, await t.store.hgetall('files'), 'group2');
+    assert.equal(out.promoted, 1); assert.equal(out.demoted, 0);
+    const x = await t.store.get('res:sh');
+    assert.equal(x.facts.find((f) => f.metric === 'total_assets').status, 'verified');
+    assert.equal(x.facts.find((f) => f.metric === 'current_assets').status, 'unverified');
+    const m = await t.store.get('migrated');
+    assert.ok(m.group2 && m.group1 === 'x'); assert.equal(m.group2Promoted, 1);
+    const r = await loadResolver(t.store);
+    assert.ok(Object.values(r.facts).some((f) => f.metric === 'total_assets' && f.value === 114.923333));
+    assert.equal((await recheckGrouped(t.store, await t.store.hgetall('files'), 'group2')).skipped, true, 'only once');
+    assert.equal((await recheckGrouped(t.store, await t.store.hgetall('files'))).skipped, true, 'the 1.2.6 check is not repeated either');
+  } finally { await t.close(); }
+});
+
+test('version 1.2.7: two sources of the same rank that differ by exactly 100 (a statement "in hundreds") are both put back in the queue; other differences are left alone', async () => {
+  const seen = {};
+  const t = await setup({ nodes: await recheckNodes(), handler: recheckHandler(seen) });
+  try {
+    await disc(await t.mkCtx());
+    await run(await t.mkCtx());
+    const sh = await t.store.get('res:sh'), afs = await t.store.get('res:afs'), mgt = await t.store.get('res:mgt');
+    const base = sh.facts.find((f) => f.metric === 'paid_up_share_capital' && f.status === 'verified');
+    const mk = (metric, value, quote) => ({ ...base, metric, scope: 'standalone', key: `${metric}|2023-03-31|rpel|standalone`, period: '2023-03-31', value, rawValue: value, unit: 'INR_crore', rawUnit: 'INR_crore', quote, status: 'verified', reason: null });
+    for (const x of [sh, afs, mgt]) x.doc = { ...x.doc, type: 'audited_financials', date: '2023-09-07' };
+    sh.facts.push(mk('total_assets', 0.605431, 'Total 605,430.64'), mk('inventories', 2.0, 'Inventories 2.00 crore'));
+    afs.facts.push(mk('total_assets', 60.543064, 'Total assets 6,05,43,06,400'), mk('inventories', 2.5, 'Inventories 2.50 crore'));
+    await t.store.set('res:sh', sh); await t.store.set('res:afs', afs); await t.store.set('res:mgt', mgt);
+    await t.store.set('migrated', { recheck1: 'x', formdata1: 'x', strict1: 'x', locked1: 'x', group1: 'x', group2: 'x' });
+    await rebuild(t.store);
+    const before = await loadResolver(t.store);
+    const conflicts = before.inbox.filter((i) => i.kind === 'conflict');
+    assert.equal(conflicts.length, 2, 'the two disagreements are in the inbox: total assets (100 times) and inventories (not 100 times)');
+    const out = await recheckPeriods(t.store, await t.store.hgetall('files'));
+    assert.equal(out.requeued, 2, 'the two files whose total assets differ by exactly 100');
+    const files = await t.store.hgetall('files');
+    assert.equal(files.sh.status, 'pending'); assert.equal(files.afs.status, 'pending');
+    assert.equal(files.mgt.status, 'done', 'the file with no such conflict stays');
+    assert.match(files.sh.note, /hundreds/);
   } finally { await t.close(); }
 });

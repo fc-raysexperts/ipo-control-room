@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { loadConfig } from '../lib/config.js';
 import { prepare } from '../lib/convert.js';
 import { RECIPES, buildSchema } from '../lib/recipes.js';
-import { validateAnswer, mergeResults, normDate, normPeriod, scrub, quoteFound, norm, valueInQuote, quoteNumbers, crossCheck, numberTokens, pageIndex, numericQuoteFound, tableQuoteFound, ocrQuoteFound, quoteFoundOnPage } from '../lib/validate.js';
+import { validateAnswer, mergeResults, normDate, normPeriod, scrub, quoteFound, norm, valueInQuote, quoteNumbers, crossCheck, numberTokens, pageIndex, numericQuoteFound, tableQuoteFound, ocrQuoteFound, quoteFoundOnPage, periodFromQuote, fixPeriod } from '../lib/validate.js';
 import { makePdf } from './helpers.js';
 
 const cfg = loadConfig({});
@@ -517,4 +517,65 @@ test('version 1.2.6: a number with international grouping (284,008,500) is ONE n
   const page = pageIndex('Trade receivable 284,008,500 261,119,300\nRevenue From Operations 329,066,203');
   assert.equal(quoteFoundOnPage(page, 'Revenue From Operations 329,066,203', true), true);
   assert.equal(quoteFoundOnPage(page, 'Revenue From Operations 329,066,204', true), false);
+});
+
+// ---------- version 1.2.7: the financial year stated by an MCA e-form quote wins over the model's label ----------
+test('version 1.2.7: periodFromQuote reads a whole Indian financial year or a date from an e-form quote, and nothing else', () => {
+  assert.equal(periodFromQuote('RevenueFromOperations [2022-04-01 to 2023-03-31]: 329066203 INR'), 'FY2022-23');
+  assert.equal(periodFromQuote('ShareholdersFunds [at 2023-03-31]: 272202455 INR'), '2023-03-31');
+  assert.equal(periodFromQuote('Revenue [2022-04-01 to 2022-09-30]: 100 INR'), null, 'half a year is not a financial year');
+  assert.equal(periodFromQuote('Revenue [2021-04-01 to 2022-03-31] 5 and [2022-04-01 to 2023-03-31] 6'), null, 'two periods in one quote: nothing safe to say');
+  assert.equal(periodFromQuote('Revenue from operations Rs 120.50 crore for FY 2025-26'), null);
+  assert.equal(periodFromQuote(''), null); assert.equal(periodFromQuote(null), null);
+});
+
+test('version 1.2.7: fixPeriod changes a year for a year and a date for a date, never one kind into the other', () => {
+  const q = 'RevenueFromOperations [2022-04-01 to 2023-03-31]: 329066203 INR';
+  assert.equal(fixPeriod('FY2025-26', q), 'FY2022-23');
+  assert.equal(fixPeriod('FY2022-23', q), 'FY2022-23');
+  assert.equal(fixPeriod('2023-03-31', q), '2023-03-31', 'a date label is not turned into a year');
+  assert.equal(fixPeriod('2024-03-31', 'ShareholdersFunds [at 2023-03-31]: 272202455 INR'), '2023-03-31');
+  assert.equal(fixPeriod('FY2025-26', 'ShareholdersFunds [at 2023-03-31]: 272202455 INR'), 'FY2025-26', 'a year label is not turned into a date');
+  assert.equal(fixPeriod('FY2025-26', 'Revenue from operations Rs 120.50 crore'), 'FY2025-26', 'no period in the quote: the label stays');
+});
+
+test('version 1.2.7: a figure whose e-form quote says FY2022-23 is stored under FY2022-23 even when the model wrote the example year', async () => {
+  const quote = 'RevenueFromOperations [2022-04-01 to 2023-03-31]: 329066203 INR';
+  const prep = await pdfPrep([[quote]]);
+  const r = validateAnswer({ doc: baseDoc, flags: [], records: [], facts: [fact({ period: 'FY2025-26', value: 329066203, unit: 'INR', quote })] }, { recipe: fin, prep, win: prep.windows[0] });
+  assert.equal(r.facts.length, 1);
+  const f = r.facts[0];
+  assert.equal(f.period, 'FY2022-23');
+  assert.equal(f.periodWas, 'FY2025-26');
+  assert.equal(f.key, 'revenue_from_operations|FY2022-23|rpel|standalone');
+  assert.equal(f.value, 32.90662);
+  assert.equal(f.status, 'verified');
+  const plain = validateAnswer({ doc: baseDoc, flags: [], records: [], facts: [fact({ period: 'FY2022-23', value: 329066203, unit: 'INR', quote })] }, { recipe: fin, prep, win: prep.windows[0] });
+  assert.equal(plain.facts[0].period, 'FY2022-23', 'a correct label stays correct');
+  assert.equal('periodWas' in plain.facts[0], false);
+});
+
+test('version 1.2.7: the Indian form with a three-digit first group (184,46,18,140, as e-form text prints it) is ONE number', () => {
+  assert.deepEqual(numberTokens('Total revenue from operations 184,46,18,140'), [1844618140]);
+  assert.deepEqual(numberTokens('Total revenue 807,06,43,054 116,64,82,359'), [8070643054, 1166482359]);
+  assert.deepEqual(numberTokens('Total 1,23,45,678 and 12,345,678 and 284,008,500 and 50,00,000'), [12345678, 12345678, 284008500, 5000000]);
+  assert.ok(valueInQuote(1844618140, 'Total revenue from operations 184,46,18,140', 'INR'));
+  assert.ok(valueInQuote(184.461814, 'Total revenue from operations 184,46,18,140', 'INR_crore'));
+  assert.ok(!valueInQuote(18.4461814, 'Total revenue from operations 184,46,18,140', 'INR_crore'), 'a figure ten times too small is still caught');
+  assert.ok(!valueInQuote(184, 'Total revenue from operations 184,46,18,140', 'INR_crore'), 'and so is a piece of the number');
+  const pg = pageIndex('Total revenue from operations 184,46,18,140 for the year');
+  assert.equal(quoteFoundOnPage(pg, 'Total revenue from operations 184,46,18,140', true), true);
+  assert.equal(quoteFoundOnPage(pg, 'Total revenue from operations 184,46,18,141', true), false);
+});
+
+test('version 1.2.7: "Amount in hundreds" has its own unit, so 3,290,662.03 printed in hundreds is Rs. 32.9 crore and not Rs. 3.29 lakh', async () => {
+  const quote = 'Total Revenue 3,290,662.03';
+  const prep = await pdfPrep([['Statement of Profit and Loss Account for the year ended March 31, 2023', '(Amount in hundreds, unless otherwise stated)', quote]]);
+  const r = validateAnswer({ doc: baseDoc, flags: [], records: [], facts: [fact({ metric: 'total_income', value: 3290662.03, unit: 'INR_hundred', quote })] }, { recipe: fin, prep, win: prep.windows[0] });
+  assert.equal(r.facts.length, 1);
+  assert.equal(r.facts[0].unit, 'INR_crore');
+  assert.equal(r.facts[0].value, 32.906620);
+  assert.equal(r.facts[0].status, 'verified');
+  assert.ok(valueInQuote(3290662.03, quote, 'INR_hundred'));
+  assert.ok(!valueInQuote(329066203, quote, 'INR_hundred'), 'a number that is not in the quote is still caught');
 });
