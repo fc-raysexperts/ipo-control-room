@@ -33,7 +33,7 @@ export const COLUMNS = [
 ];
 
 // files: array of file records from the "files" hash
-export function buildRows(files, { dailyCap = 450, inboxByFile = {} } = {}) {
+export function buildRows(files, { dailyCap = 475, inboxByFile = {} } = {}) {
   const list = [...files].sort((a, b) =>
     ((BATCH_RANK[batchOf(a)] ?? 1) - (BATCH_RANK[batchOf(b)] ?? 1)) || (a.priority - b.priority) || ((a.path + '/' + a.name) < (b.path + '/' + b.name) ? -1 : 1));
   let cum = 0;

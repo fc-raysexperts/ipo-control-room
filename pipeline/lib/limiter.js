@@ -13,7 +13,7 @@ export class DailyCapReached extends Error {
 }
 
 export class Limiter {
-  constructor({ store, rpm = 10, tpm = 250000, tpmUse = 0.7, dailyCap = 450, now = () => Date.now(), sleep = realSleep } = {}) {
+  constructor({ store, rpm = 11, tpm = 250000, tpmUse = 0.8, dailyCap = 475, now = () => Date.now(), sleep = realSleep } = {}) {
     this.store = store;
     this.interval = 60000 / rpm;
     this.tokenBudget = Math.floor(tpm * tpmUse);

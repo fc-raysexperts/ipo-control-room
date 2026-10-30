@@ -98,7 +98,7 @@ test('run: discovers, reads the file, prints the summary; status then shows it; 
   try {
     const r = await cli(['run'], w.env);
     assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /Calls today: 1 of 450/);
+    assert.match(r.out, /Calls today: 1 of 475/);
     assert.match(r.out, /Pace check \(our own count\): in the busiest 60 seconds 1 calls were started/);
     assert.match(r.out, /1 done, 0 waiting/);
     assert.match(r.out, /First listing: these 1 files form the first pass/);

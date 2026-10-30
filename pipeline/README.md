@@ -9,7 +9,7 @@ It never touches the website. The website (Vercel) ignores this folder (`.vercel
 | When (IST) | What |
 |---|---|
 | 10:47, 11:17, 11:47, 12:17, 12:47, 13:17 | Early slots, meant to be late. GitHub treats start times as best effort, and on 28-29 October it started the slots between 3.5 and 7 hours late. A slot at 10:47 that GitHub starts 3 to 4 hours late is a run in the afternoon, on the fresh quota day. A slot that GitHub does start on time, before Google's reset, or that finds the day's calls already used, stops by itself after about 30 seconds (about 1 billed minute) and does no harm. |
-| 13:47 | The first slot that is always after Google's reset. GitHub starts the job. It lists the Drive folder (no Gemini), queues new or changed files, then sends files to Gemini one at a time, at most 9 new calls a minute (and at most 3 running at the same time), until 450 calls are used. At the end it checks the scanned pages with free OCR (see below). |
+| 13:47 | The first slot that is always after Google's reset. GitHub starts the job. It lists the Drive folder (no Gemini), queues new or changed files, then sends files to Gemini one at a time, at most 11 new calls a minute (and at most 4 running at the same time), until 475 calls are used. At the end it checks the scanned pages with free OCR (see below). |
 | 16:47, 20:47 and 01:47 (next night) | Backup starts of the same job. A backup start uses only what is left of the same quota day. Only one run works at a time; when several slots arrive together, one runs, one waits, and the others show as *cancelled* on the Actions page, which is normal. Each run page shows, under *How this run was started*, when GitHub actually started it. |
 
 Google's free quota day ends at midnight Pacific time (12:30 IST in summer, 13:30 IST in winter). The first run is scheduled after that, so every day starts with a fresh allowance.
@@ -131,15 +131,15 @@ Source order for a number stated more than once: 1 Zoho Books, 2 audited account
 
 | Limit (Gemini 3.5 Flash-Lite, free) | Google allows | We use |
 |---|---|---|
-| Calls per minute | 15 | 9 started at most, about 6.7 seconds apart, never more than 3 running at once (Google counts a call when it finishes, so calls still running add to the next minute) |
-| Tokens per minute | 250,000 | 175,000 at most (counted over any 60 seconds; a PDF page is counted as 560 tokens, and the real size of every answer is used to correct the estimate) |
-| Calls per day | 500 | 450 at most |
+| Calls per minute | 15 | 11 started at most, about 5.5 seconds apart, never more than 4 running at once (Google counts a call when it finishes, so calls still running add to the next minute: at most 15 can land in one minute, about 13 are seen in practice) |
+| Tokens per minute | 250,000 | 200,000 at most (counted over any 60 seconds; a PDF page is counted as 560 tokens, and the real size of every answer is used to correct the estimate) |
+| Calls per day | 500 | 475 at most |
 
-* The day count is kept in the database, so two runs on the same day can never add up to more than 450. The count follows Google's Pacific-time day.
+* The day count is kept in the database, so two runs on the same day can never add up to more than 475. The count follows Google's Pacific-time day.
 * A file that needs several calls is started only if all of them fit in what is left today; otherwise a smaller file goes first and the big one waits for tomorrow.
 * If Google itself says the day's quota is used, the run stops cleanly and the file stays queued.
-* Failed calls may also count against Google's quota, so the cap leaves 50 calls of headroom.
-* GitHub Actions: a private repository has 2,000 free minutes a month. A full day of calls takes about 65 to 90 minutes (9 calls a minute is the pace limit), so the first five days use roughly 250 to 450 minutes; later days take a few minutes. The scanned-page check adds up to 25 minutes on the days it has work. Each of the ten daily slots that has nothing to do costs about 1 minute (at most about 300 a month).
+* Failed calls may also count against Google's quota, so the cap leaves 25 calls of headroom.
+* GitHub Actions: a private repository has 2,000 free minutes a month. A full day of calls takes about 60 to 85 minutes (11 calls a minute is the pace limit, but the token limit and the number of calls running at once usually set the real speed), so the first five days use roughly 250 to 450 minutes; later days take a few minutes. The scanned-page check adds up to 25 minutes on the days it has work. Each of the ten daily slots that has nothing to do costs about 1 minute (at most about 300 a month).
 * Upstash free tier: 500,000 commands a month. The first full read uses roughly 10,000 to 15,000 (about 4 per file plus 1 per call).
 * Free-tier Gemini requests may be used by Google to improve its products; this was accepted for this data room.
 
@@ -151,7 +151,7 @@ Source order for a number stated more than once: 1 Zoho Books, 2 audited account
 | send a folder to a different question list | `lib/routes.js` (first matching line wins) |
 | ask for a new number or item | add an id to `METRICS` or `RECORD_TYPES` in `lib/recipes.js` and to the recipe that should use it, then `retry`/re-read only those files by changing them or clearing their status |
 | use another model or the older endpoint | variables `GEMINI_MODEL`, `GEMINI_API_STYLE` (`interactions` or `generateContent`), `GEMINI_THINKING` (`low`, `medium`, `high` or `off`) |
-| slow down | `GEMINI_RPM_TARGET`, `GEMINI_DAILY_CAP` |
+| slow down, or go faster | GitHub variables `GEMINI_RPM_TARGET` (calls started a minute, default 11), `GEMINI_TPM_USE` (share of the token limit, default 0.8), `GEMINI_DAILY_CAP` (default 475), `INGEST_CONCURRENCY` (calls running at once, default 4; with 11 a minute do not go above 4, Google could then count more than 15 in one minute; set 3 if Google's panel ever shows 15 or the run summary says it had to slow down). A variable that is set beats the built-in value, so delete an old one if you set it earlier |
 | switch the scanned-page check off, or give it more time | `OCR_CHECK=off`, `OCR_MINUTES` |
 | re-apply the saved answers with new rules (no Gemini) | run `rebuild` |
 

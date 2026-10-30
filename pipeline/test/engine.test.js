@@ -283,7 +283,7 @@ test('the run stops at once when the budget is spent instead of fetching the res
   } finally { await t.close(); }
 });
 
-test('rate limits: never more than 10 calls start in any 60 seconds', async () => {
+test('rate limits: never more than the set number of calls (11 by default) start in any 60 seconds', async () => {
   const nodes = await buildTree();
   const clock = fakeClock();
   const t = await setup({ nodes, clock });
@@ -297,9 +297,10 @@ test('rate limits: never more than 10 calls start in any 60 seconds', async () =
     assert.equal(stamps.length, 11);
     for (let i = 0; i < stamps.length; i++) {
       const inMinute = stamps.filter((x) => x >= stamps[i] && x < stamps[i] + 60000).length;
-      assert.ok(inMinute <= 10, `${inMinute} calls in one minute`);
+      assert.ok(inMinute <= ctx.cfg.rpm, `${inMinute} calls in one minute`);
     }
-    for (let i = 1; i < stamps.length; i++) assert.ok(stamps[i] - stamps[i - 1] >= 5990, 'calls are spaced at least 6 s apart');
+    assert.equal(ctx.cfg.rpm, 11);
+    for (let i = 1; i < stamps.length; i++) assert.ok(stamps[i] - stamps[i - 1] >= 5440, 'calls are spaced at least 5.5 s apart');
   } finally { await t.close(); }
 });
 

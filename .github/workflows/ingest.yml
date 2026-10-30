@@ -98,6 +98,8 @@ jobs:
           GEMINI_THINKING: ${{ vars.GEMINI_THINKING }}
           GEMINI_DAILY_CAP: ${{ vars.GEMINI_DAILY_CAP }}
           GEMINI_RPM_TARGET: ${{ vars.GEMINI_RPM_TARGET }}
+          GEMINI_TPM_USE: ${{ vars.GEMINI_TPM_USE }}
+          INGEST_CONCURRENCY: ${{ vars.INGEST_CONCURRENCY }}
           SKIP_PATHS: ${{ vars.SKIP_PATHS }}
           OCR_CHECK: ${{ vars.OCR_CHECK }}
           OCR_MINUTES: ${{ vars.OCR_MINUTES }}

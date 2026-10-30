@@ -27,12 +27,12 @@ export function loadConfig(e = env) {
     apiBase: e.GEMINI_API_BASE || 'https://generativelanguage.googleapis.com/v1beta',
     thinking: thinkingSetting(e.GEMINI_THINKING), // 'low' by default; write off to turn it off (an empty GitHub variable means "not set")
     maxOutputTokens: int(e.GEMINI_MAX_OUTPUT, 16000, 256),
-    rpm: int(e.GEMINI_RPM_TARGET, 9, 1), // Google allows 15; calls START at this pace, and calls still running add to Google's count when they finish, so we stay well below
+    rpm: int(e.GEMINI_RPM_TARGET, 11, 1), // Google allows 15; calls START at this pace, and calls still running add to Google's count when they finish: 11 started + 4 running = at most 15 (13 seen in practice)
     tpm: int(e.GEMINI_TPM, 250000, 1000),
-    tpmUse: num(e.GEMINI_TPM_USE, 0.7, 0.1, 1), // share of Google's 250,000 tokens a minute that our own estimate may use; the rest is safety margin
+    tpmUse: num(e.GEMINI_TPM_USE, 0.8, 0.1, 1), // share of Google's 250,000 tokens a minute that our own estimate may use (200,000); our estimate runs about a third above Google's own count, so the real use is lower
     rpd: int(e.GEMINI_RPD, 500),
-    dailyCap: int(e.GEMINI_DAILY_CAP, 450, 1), // headroom for retries; failed calls may count too
-    concurrency: int(e.INGEST_CONCURRENCY, 3, 1), // files in progress at once (each one is a call that may still be running when the next minute starts)
+    dailyCap: int(e.GEMINI_DAILY_CAP, 475, 1), // Google allows 500; the 25 left over are headroom for retries; failed calls may count too. If Google says the quota is used, the run stops cleanly anyway
+    concurrency: int(e.INGEST_CONCURRENCY, 4, 1), // files in progress at once (each one is a call that may still be running when the next minute starts); with 3 the run is limited by this number, not by Google
     maxTries: int(e.INGEST_MAX_TRIES, 3, 1),
 
     // --- How files are cut ---
