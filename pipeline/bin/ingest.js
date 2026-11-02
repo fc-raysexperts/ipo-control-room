@@ -9,6 +9,7 @@
 //   node bin/ingest.js rebuild        re-applies saved results with the current rules (no Gemini)
 //   node bin/ingest.js decisions      checks decisions.csv (the figures signed off by a person) against the stored figures (no Gemini)
 //   node bin/ingest.js manifest       writes the file register, the inbox list, the reference list and the notices timeline (CSV, open in Excel) from the saved state (no Gemini)
+//   node bin/ingest.js publish        writes the data file the website reads (live/data.js) from the saved state (no Drive, no Gemini); --out FILE, --force
 // Options: --limit N (max files this run)  --only REGEX (only matching paths)  --no-discover  --out FILE (register)  --inbox-out FILE (inbox list)
 //          --reference-out FILE (supporting papers)  --notices-out FILE (deadlines that have passed, as a timeline)
 import fs from 'node:fs';
@@ -24,6 +25,7 @@ import { INBOX_COLUMNS, inboxRows, inboxBreakdown, inboxCountByFile, splitInbox,
 import { sleep, log, mask, pacificDate, nextPacificReset, istString } from '../lib/util.js';
 import { ocrTools } from '../lib/ocr.js';
 import { syncDecisions, compareDecisions } from '../lib/decisions.js';
+import { publishLive } from '../lib/publish.js';
 
 const args = process.argv.slice(2);
 const cmd = args.find((a) => !a.startsWith('--')) || 'run';
@@ -184,6 +186,19 @@ async function manifest(ctx) {
   return 0;
 }
 
+async function publishCmd(ctx) {
+  const out = opt('out') || 'live/data.js';
+  const r = await publishLive(ctx.store, out, { force: flag('force'), allowLocal: flag('allow-local') });
+  const n = r.snap.n;
+  const lines = [
+    r.written ? `Website data written to ${out} (${r.reason}): ${n.figures} figures, ${n.notes} written details, ${n.registers} register entries, ${r.snap.prog.direct} files in the data room, ${r.snap.prog.doneDirect} read` : `Website data unchanged (${out} already holds this state).`,
+    `Internal tab only: ${r.snap.internal.flags.length} flags, ${r.snap.internal.legal.length} legal and tax entries, ${r.snap.internal.notes.length} notes about disputes and tax.`,
+  ];
+  console.log(lines.join('\n'));
+  stepSummary(['## Website data', '', ...lines.map((l) => `- ${l}`)]);
+  return 0;
+}
+
 async function status(ctx) {
   const files = Object.values(await ctx.store.hgetall('files'));
   const by = (k) => files.reduce((m, r) => ((m[r[k]] = (m[r[k]] || 0) + 1), m), {});
@@ -227,6 +242,7 @@ async function decisionsCmd(ctx, read) {
   if (cmd === 'doctor') return process.exit(await doctor(ctx));
   if (cmd === 'status') return process.exit(await status(ctx));
   if (cmd === 'manifest') return process.exit(await manifest(ctx));
+  if (cmd === 'publish') return process.exit(await publishCmd(ctx));
   if (cmd === 'retry') { console.log(`Re-queued ${await retryFailed(ctx.store)} file(s).`); return; }
   if (cmd === 'rebuild') { console.log(await rebuild(ctx.store)); return; }
   if (cmd === 'ocr') { // only the scanned-page check: no Drive listing, no Gemini calls
@@ -256,7 +272,7 @@ async function decisionsCmd(ctx, read) {
     printSummary(s);
     return;
   }
-  console.log('Unknown command. Use: doctor | discover | run | ocr | status | retry | rebuild | decisions | manifest');
+  console.log('Unknown command. Use: doctor | discover | run | ocr | status | retry | rebuild | decisions | manifest | publish');
   process.exit(2);
 })().catch((e) => {
   console.error('\nSTOPPED:', e.message);

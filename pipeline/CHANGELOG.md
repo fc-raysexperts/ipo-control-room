@@ -1,5 +1,16 @@
 # Changelog (data room reader)
 
+## 1.4.0 - 2 Nov 2026
+
+Asked for after the 1.3.1 sign-off ("where is all that shown in my dashboard, and is the code updating it along the way?"): until now the data room reader filled the database and the CSV files, and the website did not read either. Extract the ZIP over the project root (together with the website files), then run `publish` once.
+
+* **The website now reads the database.** New command `publish` (also in the GitHub run menu) writes `live/data.js`: the figures (one per company, period and scope, from the highest source), the written details by DRHP chapter, the register entries, the file counts per folder and a file index. It uses no Drive and no Gemini call.
+* **It runs by itself.** After every run, and after `manifest`, `rebuild`, `decisions` and `status`, the workflow runs `publish` and saves `live/data.js` in the repository only when its content changed (the clock is not part of the comparison). Vercel then redeploys the site. A run that finds nothing new makes no commit. The step cannot fail a run (`continue-on-error`). The workflow now has `contents: write` permission for that one step; if the push is refused, set *Settings > Actions > General > Workflow permissions* to *Read and write*.
+* **Red flags stay off the main views.** Flags (red flag, contradiction, expired, deadline, unreadable, missing pages), legal and tax register entries (cases, tax matters, legal notices, orders, contingent liabilities), notes about disputes, tax and risk, and any register entry whose own status says expired, overdue, default, disputed or penalty go to one block, `internal`, which the website shows only on its last tab ("Internal"). Papers about cases, notices and settlements are not named in the file index. Everything is in `HIDDEN_*` and `RED_STATUS` at the top of `lib/publish.js` and can be changed there.
+* **Only checked material goes to the main views:** notes and register entries whose quote was found in the paper, notes with high or medium confidence, and stored figures. Unchecked readings stay in the inbox.
+* **Safety:** refuses a local file database (it needs Upstash, unless `--allow-local`), refuses an empty database, and refuses to replace a good file with one that holds less than half of its figures and notes (unless `--force`).
+* Tests: 12 new (`test/v140.test.js`: counts, file index, figures, the red-flag containment, count-only bank statements, the clock-free hash, reading the file back, write/unchanged/changed, the safety refusals).
+
 ## 1.3.1 - 2 Nov 2026
 
 Asked for after the 1.3.0 run (inbox 250 -> 229): look at all the remaining readings and settle the final figures. All 210 unconfirmed readings were read again in their original papers (159 confirmed, 36 corrected, 15 not verifiable). Extract the ZIP over the project root, push, then run `rebuild` and `manifest` (`decisions` shows the result row by row).

@@ -10,6 +10,7 @@ index.html                          page shell; loads the files below in this or
 css/styles.css                      base styles (light and dark theme variables at the top)
 css/tabs.css                        styles for This week, Checklist status and Drive sync
 css/drhp-data.css                   styles for the DRHP data tab
+css/live.css                        styles for the Data room tab, the hints on Documents and data, and the Internal tab
 js/data/figures.js                  the numbers that appear on more than one tab, kept once (edit the numbers here)
 js/data/week-plan.js                the week plan (23 to 30 Oct 2026), pre-IPO steps, timeline, risks
 js/data/chapters.js                 the 34 DRHP chapters: status, evidence, owner
@@ -17,7 +18,10 @@ js/data/drive-snapshot.js           snapshot of the data-room folders (23 Oct 20
 js/data/docs-map.js                 which data-room folders belong to which document group
 js/data/drhp-risk.js                risk-factor titles of the Final DRHP
 js/data/drhp-newer.js               "Newer than the Final DRHP" rows
+js/data/docs-rules.js               what to look for in the data room for each checklist item (one line per item)
+live/data.js                        WRITTEN BY THE DAILY JOB from the database: figures, written details, registers, file counts, internal block. Never edit or upload it by hand
 js/views/figures.js                 the code behind the figures and the Figures tab (normally not edited)
+js/views/live.js                    code of the Data room and Internal tabs, the live counts and the hints on Documents and data
 js/views/week-checklist-drive.js    code of the This week, Checklist status and Drive sync tabs
 js/views/drhp-data.js               code and figures of the DRHP data tab (16 sections)
 js/app.js                           core: saved state, navigation and the original tabs
@@ -26,7 +30,7 @@ vercel.json                         Vercel settings (no-index headers)
 package.json                        only holds the dev shortcuts
 ```
 
-The scripts in `index.html` must stay in this order: `js/data/figures.js` and `js/views/figures.js` first, then the other data files, then the tab files, then `js/app.js`.
+The scripts in `index.html` must stay in this order: `js/data/figures.js` and `js/views/figures.js` first, then the other data files (including `js/data/docs-rules.js` and `live/data.js`), then the tab files (`js/views/live.js` before `js/views/week-checklist-drive.js`), then `js/app.js`.
 
 ## Which file to edit
 
@@ -40,7 +44,9 @@ The scripts in `index.html` must stay in this order: `js/data/figures.js` and `j
 | Risk-factor titles | `js/data/drhp-risk.js` |
 | A figure or table on the DRHP data tab | `js/views/drhp-data.js` (one `ddSec(...)` per section, tables made by `ddTbl(...)`) |
 | The original tabs (Start here, Roadmap, Can we list, Order book, FY26 review, Plan and targets and so on) | `js/app.js` (one function per tab: `vOverview`, `vRoadmap`, `vElig`, `vTeam`, `vDocs`, `vDrhp`, `vPeers`, `vOrder`, `vFacts`, `vAudit`, `vPlan`, `vPrep`, `vRules`, `vNotes`, `vGloss`, `vSrc`) |
-| The tab list or its order | `VIEWS` and `RENDER` in `js/app.js` |
+| The tab list or its order | `VIEWS` and `RENDER` in `js/app.js` (the Internal tab stays last) |
+| Which checklist items get a "Found in the data room" line | `js/data/docs-rules.js` |
+| What is hidden from the main tabs and shown only on Internal | `HIDDEN_*` and `RED_STATUS` at the top of `pipeline/lib/publish.js` |
 | Colours, spacing, tables | `css/styles.css` (base), `css/tabs.css`, `css/drhp-data.css` |
 
 Because the data sits in small files, a normal update usually changes one or two of them and nothing else.
@@ -48,6 +54,14 @@ Because the data sits in small files, a normal update usually changes one or two
 Writing rules:
 - Emphasis in long paragraphs: use `<b>` for a key figure and `<u>` (amber underline, defined in `css/styles.css`) for the one takeaway of a paragraph. Keep it to a few per paragraph.
 - Inside single-quoted strings in the `.js` files, do not type a bare apostrophe (write "shareholders fund", or escape it as `\'`). This broke the page three times during development. Rows in `js/data/drhp-newer.js` are in double quotes, so apostrophes are safe there.
+
+## Live data from the data room
+
+`live/data.js` is written by the daily job (GitHub Actions, *Data room ingest*, step *Publish to the website*) and committed to this repository only when something changed; Vercel then redeploys. The first file appears after you run Actions > Data room ingest > Run workflow > `publish` once. Until then the page shows what it showed before and the Data room tab says it is waiting for the first file.
+
+- Do not edit `live/data.js` and do not upload it by hand. When you replace the project with a ZIP, leave `live/data.js` out of the ZIP (or do not let it overwrite the newer file in the repository).
+- Red flags, legal and tax entries and notes about disputes, tax and risk appear only on the Internal tab (last in the list). To change which entries count as such, edit `pipeline/lib/publish.js` (see `pipeline/README.md`, *The website data file*).
+- If the push in that step is refused, set the repository's *Settings > Actions > General > Workflow permissions* to *Read and write*.
 
 ## Figures
 

@@ -228,9 +228,9 @@ function progress(){
 
 /* ---------- views ---------- */
 var VIEWS = [
- ["overview","Start here"],["week","This week"],["chk","Checklist status"],["drive","Drive sync"],["roadmap","Roadmap"],["elig","Can we list?"],["team","Who to appoint"],
+ ["overview","Start here"],["week","This week"],["chk","Checklist status"],["drive","Drive sync"],["live","Data room"],["roadmap","Roadmap"],["elig","Can we list?"],["team","Who to appoint"],
  ["docs","Documents and data"],["drhp","DRHP chapters"],["drhpd","DRHP data"],["peers","Peer DRHPs"],["order","Order book"],["facts","Business facts"],["audit","FY26 review"],["plan","Plan and targets"],["prep","Meeting prep"],["rules","Rules and costs"],["notes","Expert notes"],
- ["gloss","Glossary"],["src","Sources"],["figs","Figures"]
+ ["gloss","Glossary"],["src","Sources"],["figs","Figures"],["internal","Internal"]
 ];
 var cur = "overview";
 
@@ -255,6 +255,7 @@ function vOverview(){
   });
   h+='</div></div><div class="sec"><h2>Your weekly rhythm</h2><div class="box"><p><b>Monday:</b> IPO war-room with all workstream owners. Review the action tracker, not the story.</p><p><b>Wednesday:</b> Drafting session with banker and counsel on the chapter of the week.</p><p style="margin:0"><b>Friday:</b> Data-room check. Which documents are still pending, who owns them, and by when.</p></div></div>';
   h+='<div class="sec"><h2>What is new</h2><div class="box">'+
+   '<div class="chk"><label><b>New tab: Data room.</b><small>Fills itself from the daily read of the IPO data room: figures by company and year, the written details of the papers under the DRHP chapter they belong to, and the registers (loans, guarantees, approvals, properties and more). Drive sync, Checklist status and Documents and data use the same daily file counts, and Documents and data shows which checklist items already have a paper in the data room.</small></label></div>'+
    '<div class="chk"><label><b>New tab: Figures.</b><small>The numbers that appear on more than one tab are kept once, in a figures file (js/data/figures.js on the website), and every tab follows them. The tab lists each figure with its date and source and shows where it is used.</small></label></div>'+
    '<div class="chk"><label><b>New tab: DRHP data.</b><small>The Final DRHP laid out chapter by chapter in one place: the offer, price and ownership after the issue, objects, holders, Board, financials, business, storage, borrowings, litigation and open items, with a short read of what the numbers say and a section of facts newer than the DRHP (bank dates and rates, the tax and arbitration updates, and the queries from the auditors). <button class="lk" data-v="drhpd">Open DRHP data</button> Bank balances and customer advances at 21 October were corrected to the latest Zoho Books.</small></label></div>'+
    '<div class="chk"><label><b>Three new tabs: This week, Checklist status and Drive sync.</b><small>This week is the plan for Fri 23 to Fri 30 Oct 2026 with the steps for each task. Checklist status shows where each of the 34 DRHP chapters stands. Drive sync links the page to the Project Inferno data room and shows which folders are still empty.</small></label></div>'+
@@ -379,13 +380,13 @@ function vDocs(){
   var p=progress();
   var h='<h2>Documents and data</h2><p class="lede">Your data-room checklist: '+p.dd+' of '+p.dt+' ready. Each group below is one folder in the data room.</p>'+
    '<div class="note"><b>Linked to Drive.</b> Each group shows the files and empty folders in the matching data-room folders. Ticking a document here is still your call. <button class="lk" data-v="drive">Open Drive sync</button></div>'+
-   '<div class="tools"><input type="search" id="dsearch" placeholder="Search documents" aria-label="Search documents"><label><input type="checkbox" id="donly"> Show pending only</label></div>';
+   lvDocTools()+'<div class="tools"><input type="search" id="dsearch" placeholder="Search documents" aria-label="Search documents"><label><input type="checkbox" id="donly"> Show pending only</label></div>';
   DOCS.forEach(function(c,ci){
     var done=0; c.i.forEach(function(_,ii){if(S.docs[ci+"-"+ii]) done++;});
     h+='<div class="sec dcat" style="margin-top:22px"><div class="cathead"><h3>'+esc(c.c)+'</h3><span>'+driveStatPill(DOCS_MAP[ci])+'<span class="pill '+(done===c.i.length?"ok":"")+'" data-cnt="'+ci+'">'+done+' / '+c.i.length+'</span></span></div><div class="box">';
     c.i.forEach(function(t,ii){
       var k=ci+"-"+ii, on=!!S.docs[k];
-      h+='<div class="chk doc'+(on?" done":"")+'" data-txt="'+esc(t.toLowerCase())+'"><input type="checkbox" id="d'+k+'" data-k="docs" data-id="'+k+'"'+(on?" checked":"")+'><label for="d'+k+'">'+esc(t)+'</label></div>';
+      h+='<div class="chk doc'+(on?" done":"")+'" data-txt="'+esc(t.toLowerCase())+'"><input type="checkbox" id="d'+k+'" data-k="docs" data-id="'+k+'"'+(on?" checked":"")+'><label for="d'+k+'">'+esc(t)+lvDocFound(ci,ii)+'</label></div>';
     });
     h+='</div></div>';
   });
@@ -860,12 +861,12 @@ function vPrep(){
   '<div class="note">Say "I will check and send it today" when you are not sure. A wrong number costs more than a short delay. Confirm every SEBI rule and fee figure with your BRLM and counsel.</div>';
 }
 
-var RENDER = {overview:vOverview, week:vWeek, chk:vChk, drive:vDrive, drhpd:vDrhpData, roadmap:vRoadmap, elig:vElig, team:vTeam, docs:vDocs, drhp:vDrhp, peers:vPeers, order:vOrder, facts:vFacts, audit:vAudit, plan:vPlan, prep:vPrep, rules:vRules, notes:vNotes, gloss:vGloss, src:vSrc, figs:vFigs};
+var RENDER = {overview:vOverview, week:vWeek, chk:vChk, drive:vDrive, live:vLive, internal:vInternal, drhpd:vDrhpData, roadmap:vRoadmap, elig:vElig, team:vTeam, docs:vDocs, drhp:vDrhp, peers:vPeers, order:vOrder, facts:vFacts, audit:vAudit, plan:vPlan, prep:vPrep, rules:vRules, notes:vNotes, gloss:vGloss, src:vSrc, figs:vFigs};
 
 /* ---------- render + events ---------- */
 function drawNav(){
   var h='<div class="brand">IPO Control Room<small>Rays Power Experts Ltd</small></div>';
-  VIEWS.forEach(function(v){h+='<button data-v="'+v[0]+'"'+(v[0]===cur?' aria-current="true"':"")+'>'+v[1]+'</button>';});
+  VIEWS.forEach(function(v){h+='<button data-v="'+v[0]+'"'+(v[0]===cur?' aria-current="true"':"")+(v[0]==="internal"?' class="quiet"':"")+'>'+v[1]+'</button>';});
   $("#nav").innerHTML=h;
 }
 function render(scroll){

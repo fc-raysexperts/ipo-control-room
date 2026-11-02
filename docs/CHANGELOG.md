@@ -1,5 +1,23 @@
 # Changelog
 
+## Version 17 (2 November 2026)
+
+The dashboard now reads the data room reader's database. The reader saves `live/data.js` after every daily run and Vercel redeploys; until that file exists every tab shows what it showed before.
+
+New
+- Data room tab (after Drive sync): the figures by company and year (one value per figure, from the best source, with the paper and page on hover), the written details of the papers under the DRHP chapter they belong to (with a search box), and the registers (loans, guarantees, charges, approvals, properties, insurance, contracts, people).
+- Documents and data: a line "Found in the data room" under each checklist item that has a matching paper (file name, kind of paper or folder; a hint, not a check of the content) and one button that ticks the items that were found. The rules are one line per item in `js/data/docs-rules.js`.
+- Internal tab, last in the list and small: what the daily read flagged, the legal and tax entries, notes about disputes and tax, and the open items. Nothing from it appears in any other tab.
+- `live/data.js` (written by the daily job), `js/views/live.js` and `css/live.css`.
+
+Changed
+- Drive sync, Checklist status (data-room cell), Documents and data (group labels) and the week card on Start here use the daily file counts, with the number of files read, instead of the snapshot of 23 Oct 2026. A full re-scan done in the browser after the daily file wins until the next daily file is newer. Without the daily file the snapshot is used as before.
+- Figures: a figure on the Figures tab is replaced only when the data room holds the same company, period and basis from audited accounts or a higher source, and the page figure is not already from Zoho Books or the audited accounts (today only profit after tax FY26 consolidated is mapped; add keys to `LV_FIG_MAP` in `js/views/live.js`).
+- Start here: "What is new" lists the Data room tab.
+
+Not changed on purpose
+- The IPO steps, the week plan and the chapter statuses stay manual: they are decisions, not data.
+
 ## Version 16 (23 October 2026)
 
 New

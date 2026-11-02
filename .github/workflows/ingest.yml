@@ -23,10 +23,10 @@ on:
   workflow_dispatch:
     inputs:
       command:
-        description: 'What to do (run is the normal one; ocr only checks the scanned pages, free, no Gemini calls; doctor checks all connections; manifest or status only rewrite the file register and the inbox, reference and notices lists, using no Gemini calls; decisions checks the signed-off figures in decisions.csv, also without Gemini)'
+        description: 'What to do (run is the normal one; ocr only checks the scanned pages, free, no Gemini calls; doctor checks all connections; manifest or status only rewrite the file register and the inbox, reference and notices lists, using no Gemini calls; decisions checks the signed-off figures in decisions.csv, also without Gemini; publish only refreshes the website data file from the database, no Drive and no Gemini)'
         type: choice
         default: run
-        options: [run, ocr, doctor, status, discover, retry, rebuild, manifest, decisions]
+        options: [run, ocr, doctor, status, discover, retry, rebuild, manifest, decisions, publish]
       limit:
         description: 'Optional: stop after this many files (leave empty for a full day)'
         type: string
@@ -43,8 +43,9 @@ concurrency:
   group: ingest
   cancel-in-progress: false
 
+# write access is needed for one thing only: the step "Publish to the website" saves live/data.js in the repository
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   ingest:
@@ -72,6 +73,7 @@ jobs:
         run: npm ci --prefix pipeline
 
       - name: ${{ inputs.command || 'run' }}
+        if: inputs.command != 'publish'
         # The typed values are passed as environment variables, never pasted into the command line.
         run: |
           args=()
@@ -119,6 +121,29 @@ jobs:
           UPSTASH_REDIS_REST_TOKEN: ${{ secrets.UPSTASH_REDIS_REST_TOKEN }}
           GDRIVE_ROOT_FOLDER_ID: ${{ vars.GDRIVE_ROOT_FOLDER_ID }}
           GEMINI_DAILY_CAP: ${{ vars.GEMINI_DAILY_CAP }}
+
+      # The website data: the figures, written details, register entries and file counts that the data room reader has stored, as one file
+      # (live/data.js) that the dashboard reads. It is saved in the repository only when it changed, and Vercel then redeploys the site by
+      # itself. Red flags and legal items go to the last tab of the website ("Internal") and nowhere else. It needs no Gemini call and no Drive access.
+      - name: Publish to the website
+        if: always() && inputs.command != 'doctor' && inputs.command != 'discover'
+        continue-on-error: true
+        run: |
+          node pipeline/bin/ingest.js publish --out live/data.js
+          if [ -n "$(git status --porcelain live/data.js)" ]; then
+            # committed as the account that owns the schedule, so that Vercel accepts the commit and redeploys the site
+            git config user.name "${GITHUB_ACTOR}"
+            git config user.email "${GITHUB_ACTOR_ID}+${GITHUB_ACTOR}@users.noreply.github.com"
+            git add live/data.js
+            git commit -m "Website data from the data room ($(TZ=Asia/Kolkata date '+%d %b %H:%M') IST)"
+            for i in 1 2 3; do
+              git pull --rebase --autostash origin "${GITHUB_REF_NAME}" && git push origin "HEAD:${GITHUB_REF_NAME}" && break
+              sleep 5
+            done
+          fi
+        env:
+          UPSTASH_REDIS_REST_URL: ${{ secrets.UPSTASH_REDIS_REST_URL }}
+          UPSTASH_REDIS_REST_TOKEN: ${{ secrets.UPSTASH_REDIS_REST_TOKEN }}
 
       - name: Keep the file register
         if: always() && inputs.command != 'doctor' && hashFiles('file-register.csv') != ''

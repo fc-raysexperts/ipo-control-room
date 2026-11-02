@@ -26,15 +26,18 @@ function plural(n,w){ return n+" "+w+(n===1?"":"s"); }
 
 /* ---- Drive data: the embedded snapshot, or the last full re-scan done in this browser ---- */
 function driveData(){
-  if (S.scan && S.scan.folders && S.scan.folders.length) return {src:"scan", ts:S.scan.ts, folders:S.scan.folders};
+  var feed = (typeof liveDriveFolders === "function") ? liveDriveFolders() : null, feedTs = feed ? Date.parse(LIVEDR.at) : 0;
+  if (S.scan && S.scan.folders && S.scan.folders.length && !(feed && !(S.scan.ts > feedTs))) return {src:"scan", ts:S.scan.ts, folders:S.scan.folders};
+  if (feed) return {src:"feed", ts:feedTs, folders:feed};
   return {src:"snapshot", ts:null, folders:SNAPF};
 }
+function driveFeedOn(){ return driveData().src === "feed"; }
 function driveRoots(){
   var dd = driveData(), map = {}, order = [];
   dd.folders.forEach(function(f){
     var root = f.p.split("/")[0], r = map[root];
-    if (!r) { r = map[root] = {n:root, id:null, files:0, folders:0, direct:0, directSubs:0, empties:[], newest:null}; order.push(root); }
-    r.files += f.f; r.folders++;
+    if (!r) { r = map[root] = {n:root, id:null, files:0, read:0, folders:0, direct:0, directSubs:0, empties:[], newest:null}; order.push(root); }
+    r.files += f.f; r.read += (f.r || 0); r.folders++;
     if (f.p === root) { r.id = f.id; r.direct = f.f; r.directSubs = f.s; }
     else if (f.f === 0 && f.s === 0) r.empties.push(f);
     if (f.m && (!r.newest || f.m > r.newest)) r.newest = f.m;
@@ -43,13 +46,13 @@ function driveRoots(){
   return order.map(function(n){ return map[n]; });
 }
 function driveTotals(){
-  var rs = driveRoots(), t = {files:0, folders:0, empty:0};
-  rs.forEach(function(r){ t.files += r.files; t.folders += r.folders - 1; t.empty += r.empties.length; });
+  var rs = driveRoots(), t = {files:0, read:0, folders:0, empty:0};
+  rs.forEach(function(r){ t.files += r.files; t.read += r.read; t.folders += r.folders - 1; t.empty += r.empties.length; });
   return t;
 }
 function driveFor(names){
-  var rs = driveRoots(), out = {files:0, empty:0, found:0};
-  names.forEach(function(n){ rs.forEach(function(r){ if (r.n === n) { out.files += r.files; out.empty += r.empties.length; out.found++; } }); });
+  var rs = driveRoots(), out = {files:0, read:0, empty:0, found:0};
+  names.forEach(function(n){ rs.forEach(function(r){ if (r.n === n) { out.files += r.files; out.read += r.read; out.empty += r.empties.length; out.found++; } }); });
   return out;
 }
 function driveLink(name){
@@ -65,7 +68,7 @@ function weekCard(){
   var done = weekDone(), nxt = WEEK.filter(function(w){ return !S.week[w.id]; })[0], dt = driveTotals();
   return '<div class="sec"><h2>This week</h2><div class="box">'+
     '<p><b>'+done+' of '+WEEK.length+'</b> tasks done in the plan for Fri 23 to Fri 30 Oct 2026.'+(nxt ? ' Next: <b>'+esc(nxt.t)+'</b> ('+fmtD(nxt.d)+').' : ' Every task is ticked.')+' <button class="lk" data-v="week">Open the plan</button></p>'+
-    '<p style="margin:0">Data room: <b>'+dt.files+'</b> files in '+dt.folders+' folders and <b>'+dt.empty+'</b> folders with nothing in them. <button class="lk" data-v="drive">Open Drive sync</button></p></div></div>';
+    '<p style="margin:0">Data room: <b>'+dt.files+'</b> files in '+dt.folders+' folders and <b>'+dt.empty+'</b> folders with nothing in them.'+(driveFeedOn() ? liveReadLine() : '')+' <button class="lk" data-v="drive">Open Drive sync</button></p></div></div>';
 }
 function vWeek(){
   var done = weekDone(), od = weekOverdue(), today = ymd(new Date()), days = [], byDay = {};
@@ -110,7 +113,7 @@ function vChk(){
     '<div class="tools"><label>Show <select id="chflt" class="csel"><option value="all">All chapters</option>'+CH_ST.map(function(s){ return '<option>'+esc(s)+'</option>'; }).join("")+'</select></label></div>'+
     '<div class="box tw"><table class="ct"><tr><th>#</th><th>Chapter</th><th>Status</th><th>Where it stands</th><th>Still missing</th><th>Who, by when</th><th>Data room</th></tr>';
   CHAP.forEach(function(c){
-    var st = chStat(c), dr = c.roots.length ? c.roots.map(function(n){ var d = driveFor([n]), l = driveLink(n); return (l ? '<a href="'+l+'" target="_blank" rel="noopener">'+esc(n)+'</a>' : esc(n))+'<br><small>'+d.files+' files'+(d.empty ? ', '+d.empty+' empty folders' : '')+'</small>'; }).join("<br>") : '<small>No folder for this chapter</small>';
+    var st = chStat(c), dr = c.roots.length ? c.roots.map(function(n){ var d = driveFor([n]), l = driveLink(n); return (l ? '<a href="'+l+'" target="_blank" rel="noopener">'+esc(n)+'</a>' : esc(n))+'<br><small>'+d.files+' files'+(driveFeedOn() ? ', '+d.read+' read' : '')+(d.empty ? ', '+d.empty+' empty folders' : '')+'</small>'; }).join("<br>") : '<small>No folder for this chapter</small>';
     h += '<tr data-st="'+esc(st)+'" data-n="'+c.n+'"><td>'+c.n+'</td><td><b>'+esc(c.c)+'</b></td><td><span class="pill '+stCls(st)+'" data-sp="'+c.n+'">'+esc(st)+'</span><br>'+
       '<select class="csel" data-cs="'+c.n+'" aria-label="Status of chapter '+c.n+'">'+CH_ST.map(function(s){ return '<option'+(s===st?" selected":"")+'>'+esc(s)+'</option>'; }).join("")+'</select></td>'+
       '<td>'+esc(c.ev)+'</td><td>'+esc(c.miss)+'</td><td>'+esc(c.who)+'<br><small>by '+fmtD(c.due)+'</small></td><td>'+dr+'</td></tr>';
@@ -187,7 +190,9 @@ function pool(items, n, work, stopFlag){
 function setSync(msg, busy){ SYNC.msg = msg; if (busy !== undefined) SYNC.busy = busy; var e = $("#drstat"); if (e) e.innerHTML = syncBox(); }
 function syncBox(){
   var live = S.live ? '<p class="mini" style="margin:6px 0 0">Last quick check: '+new Date(S.live.ts).toLocaleString("en-GB",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})+'. '+liveSummary()+'</p>' : '';
-  var scan = S.scan ? '<p class="mini" style="margin:6px 0 0">Counts below come from the full re-scan of '+new Date(S.scan.ts).toLocaleString("en-GB",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})+'.</p>' : '<p class="mini" style="margin:6px 0 0">Counts below are the snapshot taken on Fri 23 Oct 2026.</p>';
+  var src = driveData().src;
+  var scan = src === "scan" ? '<p class="mini" style="margin:6px 0 0">Counts below come from the full re-scan of '+new Date(S.scan.ts).toLocaleString("en-GB",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})+'.</p>' :
+    src === "feed" ? '<p class="mini" style="margin:6px 0 0">'+liveFeedNote()+'</p>' : '<p class="mini" style="margin:6px 0 0">Counts below are the snapshot taken on Fri 23 Oct 2026.</p>';
   return (SYNC.msg ? '<p style="margin:0 0 6px"><b>'+esc(SYNC.msg)+'</b></p>' : '')+scan+live;
 }
 function liveSummary(){
@@ -254,18 +259,18 @@ function runFull(){
 function vDrive(){
   var dt = driveTotals(), rs = driveRoots();
   var h = '<h2>Drive sync</h2><p class="lede">This page is linked to your IPO data room, <b>Project Inferno - Offer Document Folders</b>. It shows what is uploaded for each DRHP chapter and which folders are still empty.</p>'+
-    '<div class="stats" style="grid-template-columns:repeat(3,1fr)"><div><strong>'+dt.files+'</strong><span>files in the data room</span></div><div><strong>'+dt.folders+'</strong><span>sub-folders</span></div><div><strong>'+dt.empty+'</strong><span>sub-folders with nothing in them</span></div></div>'+
+    '<div class="stats" style="grid-template-columns:repeat('+(driveFeedOn() ? 4 : 3)+',1fr)"><div><strong>'+dt.files+'</strong><span>files in the data room</span></div>'+(driveFeedOn() ? '<div><strong>'+dt.read+'</strong><span>read and analysed</span></div>' : '')+'<div><strong>'+dt.folders+'</strong><span>sub-folders</span></div><div><strong>'+dt.empty+'</strong><span>sub-folders with nothing in them</span></div></div>'+
     '<div class="box" style="margin-top:16px"><div class="tools" style="margin-top:0">'+
     '<a class="btn" href="'+DRIVE_URL+SNAP.root+'" target="_blank" rel="noopener">Open the data room</a>'+
     (MCP ? '<button class="btn alt" id="drquick"'+(SYNC.busy?" disabled":"")+'>Quick check</button><button class="btn alt" id="drfull"'+(SYNC.busy?" disabled":"")+'>Full re-scan</button>'+(SYNC.busy ? '<button class="btn alt" id="drstop">Stop</button>' : '') : '')+
     '</div>'+(MCP ? '<p class="mini" style="margin:0 0 8px">Quick check looks inside every empty folder and at the top level of each chapter folder, so you see new uploads in under a minute. Full re-scan recounts every folder and takes a few minutes. Both only read file names, dates and counts.</p>' :
-    '<p class="mini" style="margin:0 0 8px">Live sync needs Google Drive to be connected to this page. It works when you open the page inside Claude with Google Drive added under Settings, then Connectors. Until then you are looking at the snapshot of Fri 23 Oct 2026.</p>')+
+    '<p class="mini" style="margin:0 0 8px">Live sync needs Google Drive to be connected to this page. It works when you open the page inside Claude with Google Drive added under Settings, then Connectors. '+(driveFeedOn() ? 'Until then the counts follow the daily read of the data room.' : 'Until then you are looking at the snapshot of Fri 23 Oct 2026.')+'</p>')+
     '<div id="drstat">'+syncBox()+'</div></div>'+
-    '<div class="sec"><h2>Folders</h2><div class="box tw"><table><tr><th>Data-room folder</th><th>Files</th><th>Sub-folders</th><th>Empty</th><th>Newest file</th><th>DRHP chapters</th></tr>';
+    '<div class="sec"><h2>Folders</h2><div class="box tw"><table><tr><th>Data-room folder</th><th>Files</th>'+(driveFeedOn() ? '<th>Read</th>' : '')+'<th>Sub-folders</th><th>Empty</th><th>Newest file</th><th>DRHP chapters</th></tr>';
   rs.forEach(function(r){
     var chs = CHAP.filter(function(c){ return c.roots.indexOf(r.n) > -1; }).map(function(c){ return c.n; });
     var lv = S.live && r.id ? S.live.roots[r.id] : null, chg = lv && (lv[0] !== r.direct || lv[1] !== r.directSubs);
-    h += '<tr><td><a href="'+(r.id ? DRIVE_URL+r.id : "#")+'" target="_blank" rel="noopener"><b>'+esc(r.n)+'</b></a>'+(chg ? '<br><span class="pill warn">Top level changed since the count</span>' : '')+'</td><td>'+r.files+'</td><td>'+(r.folders-1)+'</td><td>'+r.empties.length+'</td><td>'+(r.newest ? esc(r.newest) : "")+'</td><td>'+(chs.length ? chs.join(", ") : "Several")+'</td></tr>';
+    h += '<tr><td><a href="'+(r.id ? DRIVE_URL+r.id : "#")+'" target="_blank" rel="noopener"><b>'+esc(r.n)+'</b></a>'+(chg ? '<br><span class="pill warn">Top level changed since the count</span>' : '')+'</td><td>'+r.files+'</td>'+(driveFeedOn() ? '<td>'+r.read+'</td>' : '')+'<td>'+(r.folders-1)+'</td><td>'+r.empties.length+'</td><td>'+(r.newest ? esc(r.newest) : "")+'</td><td>'+(chs.length ? chs.join(", ") : "Several")+'</td></tr>';
   });
   h += '</table></div></div><div class="sec"><h2>Empty folders: documents still to upload</h2><div class="box">';
   var any = false;
@@ -285,7 +290,7 @@ function vDrive(){
 function driveStatPill(names){
   var d = driveFor(names);
   if (!d.found) return "";
-  return '<span class="pill" title="From the linked Drive data room">Drive: '+d.files+' files'+(d.empty ? ', '+d.empty+' empty folders' : '')+'</span> ';
+  return '<span class="pill" title="From the linked Drive data room">Drive: '+d.files+' files'+(driveFeedOn() ? ', '+d.read+' read' : '')+(d.empty ? ', '+d.empty+' empty folders' : '')+'</span> ';
 }
 
 document.addEventListener("click", function(e){

@@ -2,7 +2,7 @@
 
 This folder reads every file of the IPO data room in Google Drive, one file per Gemini call, and fills the database. It runs by itself every day on GitHub, inside the free limits. After the one-time setup below nobody needs to start anything.
 
-It never touches the website. The website (Vercel) ignores this folder (`.vercelignore`).
+The website (Vercel) ignores this folder (`.vercelignore`), but it does read the result: after every run the job saves `live/data.js` (see *The website data file* below) and Vercel redeploys the site with it.
 
 ## What happens each day
 
@@ -70,10 +70,31 @@ Nothing needs this; the six slots start the job by themselves (if GitHub starts 
 
 If the dashboard repository is not the one where you put this folder, the files `.github/workflows/ingest.yml`, `.vercelignore` and `pipeline/` must all be in the same repository, on its default branch.
 
+## The website data file (live/data.js)
+
+After every run (and after `manifest`, `rebuild`, `decisions`, `status`) the workflow runs `node pipeline/bin/ingest.js publish --out live/data.js`. The command reads the database and writes one file for the website. If the content is the same as the saved file nothing is written; otherwise the workflow commits it and Vercel redeploys the site (no Vercel setting is needed). You can also run it alone: Actions > Run workflow > `publish`.
+
+| What is in the database | Where the website shows it |
+|---|---|
+| file counts per folder, files read | Drive sync, Checklist status (data-room cell), Start here (week card), Documents and data (per group) |
+| kind, name and folder of each read file | Documents and data: a line "Found in the data room" under each checklist item that has a matching paper, and a button that ticks them |
+| `facts` (one per company, period, scope; highest source) | Data room tab, Figures; a few figures on the Figures tab when the data room holds an audited or better source (`LV_FIG_MAP` in `js/views/live.js`) |
+| `notes` (checked, high or medium confidence) | Data room tab, written details by DRHP chapter, with a search box |
+| `rec:<type>` (checked) | Data room tab, Registers (bank statements and ledger extracts are only counted) |
+| `inbox` flags, legal and tax register entries, notes about disputes, tax and risk, entries whose status says expired, overdue, default, disputed | **Internal tab only** (last in the list, small). Not in any other view. |
+
+The IPO process steps, the week plan and the chapter statuses are decisions, not data, so they stay manual on the website.
+
+**Safety.** `publish` refuses a local file database and an empty database, and will not replace a good file with one that holds less than half of its figures and notes (use `--force` if that is really wanted). It needs only the two Upstash secrets.
+
+**If the push is refused** (HTTP 403 in the step "Publish to the website"): repository *Settings > Actions > General > Workflow permissions* > *Read and write permissions*. If the repository has a protected branch, allow the Actions user to push, or run `publish` by hand and commit the file yourself.
+
+**Changing what is hidden.** `HIDDEN_RECORD_TYPES`, `HIDDEN_NOTE_TOPICS`, `RED_STATUS`, `HIDDEN_FILE_TYPES` and `HIDDEN_FILE_WORDS` at the top of `lib/publish.js`. Do not upload `live/data.js` by hand and do not let a ZIP overwrite it: the next run replaces it.
+
 ## Reading the result
 
 * **Each run** shows a summary on its Actions page: calls used today, files done, waiting, failed, skipped, how many days are left, which files were only read in part, and which failed.
-* **Commands** (Actions > Run workflow): `run` (normal), `ocr` (only the free scanned-page check, no Gemini calls, about 15-25 minutes), `doctor` (check connections), `status` (where things stand, no Gemini), `discover` (list Drive only), `retry` (put non-permanent failures back), `rebuild` (re-apply saved results with the current rules, no Gemini), `manifest` (only rewrite the file register and the inbox, reference and notices lists; `status` also does this), `decisions` (check the signed-off figures and rejected readings in `decisions.csv` against the stored figures, no Gemini).
+* **Commands** (Actions > Run workflow): `run` (normal), `ocr` (only the free scanned-page check, no Gemini calls, about 15-25 minutes), `doctor` (check connections), `publish` (refresh the website data file only, no Drive, no Gemini), `status` (where things stand, no Gemini), `discover` (list Drive only), `retry` (put non-permanent failures back), `rebuild` (re-apply saved results with the current rules, no Gemini), `manifest` (only rewrite the file register and the inbox, reference and notices lists; `status` also does this), `decisions` (check the signed-off figures and rejected readings in `decisions.csv` against the stored figures, no Gemini).
 * **Database** (Upstash keys, all start with `rpel:`):
 
   | Key | Content |
