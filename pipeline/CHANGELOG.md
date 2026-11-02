@@ -1,5 +1,15 @@
 # Changelog (data room reader)
 
+## 1.3.0 - 2 Nov 2026
+
+Asked for after the run-20 inbox (16 disagreements between papers of the same standing): check the disputed numbers against the primary papers and use the ones that are right. Extract the ZIP over the project root, push, then run `rebuild` and `manifest`.
+
+* **Signed-off figures.** New file `pipeline/decisions.csv`: a figure a person has checked against the papers. A decision is the stored figure for its company, period and scope, above every source (a new first rank, before Zoho Books); it closes the inbox items about that figure; the replaced figure and any later contrary number stay as history only, and a paper stating the same number is listed as an extra source. It survives `rebuild` and every `run`. The commands copy the file into the database (key `decisions`) when it changed; `rebuild` puts the decisions in first, so no paper can dispute them. Nothing changes when the file is empty or missing.
+* **Ten decisions ship in the file** (all RPEL, standalone, in crore), each with the paper it was read from: short-term borrowings 31 Mar 2015 = 31.592519; total income FY2022-23 = 37.379182 and FY2018-19 = 90.492842; profit before tax FY2022-23 = 0.297241 (after the prior-period item); revenue from operations FY2013-14 = 139.185124 and FY2014-15 = 184.461814; inventories 31 Mar 2014 = 1.645679; net fixed assets 31 Mar 2015 = 7.472679 (property, plant and equipment, without capital work-in-progress); authorised share capital 22 May 2024 = 6.00 and 28 Dec 2012 = 0.01.
+* **New command `decisions`** (also in the GitHub run menu): lists each row of the file and whether it is in use, names rows with a problem, no Gemini. `status` shows how many signed-off figures are in use.
+* Entity names in the file follow the same rules as in the papers (`rpel` or the full name).
+* Tests: 237 (23 new: the file reader, the shipped file, seeding, closing of inbox items, order independence, papers read after a decision, rebuild with and without decisions, the commands). The existing command-line tests ignore the shipped file.
+
 ## 1.2.9 - 2 Nov 2026
 
 Asked for after run 20 (2,180 of 2,218 files analysed, inbox of 1,065 items): keep the inbox for what needs a decision, settle the disagreements between sources, and recover more of the ~340 figures that could not be confirmed. The 15 failed files are left alone by decision. Extract the ZIP over the project root, then run the `ocr` command once (it carries out the one-time repair and the stricter recovery; plain `rebuild` only applies the clean-up rules).

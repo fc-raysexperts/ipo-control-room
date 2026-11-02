@@ -12,7 +12,7 @@ const FOLDER = 'application/vnd.google-apps.folder';
 
 function cli(args, env) {
   return new Promise((resolve) => {
-    const p = spawn(process.execPath, [BIN, ...args], { env: { PATH: process.env.PATH, ...env } });
+    const p = spawn(process.execPath, [BIN, ...args], { env: { PATH: process.env.PATH, DECISIONS_FILE: path.join(os.tmpdir(), 'cli-no-decisions.csv'), ...env } });
     let out = '';
     p.stdout.on('data', (d) => (out += d));
     p.stderr.on('data', (d) => (out += d));

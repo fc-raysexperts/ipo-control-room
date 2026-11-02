@@ -23,10 +23,10 @@ on:
   workflow_dispatch:
     inputs:
       command:
-        description: 'What to do (run is the normal one; ocr only checks the scanned pages, free, no Gemini calls; doctor checks all connections; manifest or status only rewrite the file register and the inbox, reference and notices lists, using no Gemini calls)'
+        description: 'What to do (run is the normal one; ocr only checks the scanned pages, free, no Gemini calls; doctor checks all connections; manifest or status only rewrite the file register and the inbox, reference and notices lists, using no Gemini calls; decisions checks the signed-off figures in decisions.csv, also without Gemini)'
         type: choice
         default: run
-        options: [run, ocr, doctor, status, discover, retry, rebuild, manifest]
+        options: [run, ocr, doctor, status, discover, retry, rebuild, manifest, decisions]
       limit:
         description: 'Optional: stop after this many files (leave empty for a full day)'
         type: string

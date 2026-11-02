@@ -446,7 +446,7 @@ export function canonEntity(x) {
   return tidyCompany(t);
 }
 // The company part of a figure's key: case, hyphens and full stops do not make a different company.
-const entityKey = (e) => String(e).toLowerCase().replace(/[^a-z0-9&]+/g, ' ').trim();
+export const entityKey = (e) => String(e).toLowerCase().replace(/[^a-z0-9&]+/g, ' ').trim();
 
 // ---------- quote verification ----------
 export function makeVerifier(prep, win) {

@@ -73,7 +73,7 @@ If the dashboard repository is not the one where you put this folder, the files 
 ## Reading the result
 
 * **Each run** shows a summary on its Actions page: calls used today, files done, waiting, failed, skipped, how many days are left, which files were only read in part, and which failed.
-* **Commands** (Actions > Run workflow): `run` (normal), `ocr` (only the free scanned-page check, no Gemini calls, about 15-25 minutes), `doctor` (check connections), `status` (where things stand, no Gemini), `discover` (list Drive only), `retry` (put non-permanent failures back), `rebuild` (re-apply saved results with the current rules, no Gemini), `manifest` (only rewrite the file register and the inbox, reference and notices lists; `status` also does this).
+* **Commands** (Actions > Run workflow): `run` (normal), `ocr` (only the free scanned-page check, no Gemini calls, about 15-25 minutes), `doctor` (check connections), `status` (where things stand, no Gemini), `discover` (list Drive only), `retry` (put non-permanent failures back), `rebuild` (re-apply saved results with the current rules, no Gemini), `manifest` (only rewrite the file register and the inbox, reference and notices lists; `status` also does this), `decisions` (check the signed-off figures in `decisions.csv` against the stored figures, no Gemini).
 * **Database** (Upstash keys, all start with `rpel:`):
 
   | Key | Content |
@@ -120,6 +120,30 @@ Nothing comes from Gemini unchecked:
 * a number that fails any check is **not applied**; it waits in the inbox;
 * a number is tied to the **company** it belongs to (RPEL, Rays O&M Experts, RPE Energy Reserve ... are different companies and never share a figure);
 * **notes are text for people to read.** Their quote is checked against the page; a note whose quote cannot be found is stored but marked *unverified* (for a scanned page see the next section). No number inside a note is ever copied into a figure.
+
+## Signed-off figures (decisions.csv)
+
+Some numbers cannot be settled by a machine: two papers of the same standing state different figures (a total and one of its parts, a figure before and after an adjustment, a definition). A person looks at the papers and decides. The decision goes into `pipeline/decisions.csv`, one row per figure:
+
+| Column | Meaning |
+|---|---|
+| `figure` | the figure name as in the register (for example `total_income`, `profit_before_tax`) |
+| `period` | a financial year (`FY2022-23`) or a date (`2015-03-31`) |
+| `company` | `RPEL` or the full name; the same spelling rules as in the papers apply |
+| `scope` | `standalone` or `consolidated` |
+| `value` | the decided value, in rupees crore for money |
+| `page` | page of the paper where it was read (optional) |
+| `basis` | **required**: the paper and the line the number was read from |
+| `decided_on`, `note` | the date of the decision and why the other numbers were not taken (optional) |
+
+What a decision does:
+
+* it becomes the stored figure for that company, period and scope, **above every source, Zoho Books included**;
+* it closes the inbox items about that figure (disagreements and readings that could not be confirmed);
+* the figure it replaced, and every other number found later in a paper, is kept as history, never as a rival; a paper that states the same number is listed as one more source;
+* it survives `rebuild` and every later `run`, because the file is read each time (the rows are copied into the database on every command except `doctor`, `manifest` and `retry`).
+
+To add or change a decision: edit the file, push, run `rebuild`, then `manifest`. To withdraw one: delete the row, push, run `rebuild`. The `decisions` command lists every row and says whether it is in use; a row with a problem (unknown figure name, a period that is not a year or a date, a value that is not a number or too large for crore, an empty `basis`, a figure decided twice) is left out and named, and the rest still count. Version 1.3.0 ships ten decisions made on 2 Nov 2026 after checking the primary papers (ROC XBRL filings, audited statements, minutes); each row names its paper.
 
 ## Scanned pages: the free OCR check
 
@@ -171,6 +195,7 @@ Source order for a number stated more than once: 1 Zoho Books, 2 audited account
 | slow down, or go faster | GitHub variables `GEMINI_RPM_TARGET` (calls started a minute, default 11), `GEMINI_TPM_USE` (share of the token limit, default 0.8), `GEMINI_DAILY_CAP` (default 475), `INGEST_CONCURRENCY` (calls running at once, default 4; with 11 a minute do not go above 4, Google could then count more than 15 in one minute; set 3 if Google's panel ever shows 15 or the run summary says it had to slow down). A variable that is set beats the built-in value, so delete an old one if you set it earlier |
 | switch the scanned-page check off, or give it more time | `OCR_CHECK=off`, `OCR_MINUTES` |
 | re-apply the saved answers with new rules (no Gemini) | run `rebuild` |
+| settle a figure the papers disagree on | add a row to `pipeline/decisions.csv` (see above), push, run `rebuild` then `manifest` |
 
 ## When something goes wrong
 

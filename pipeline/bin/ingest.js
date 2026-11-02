@@ -7,6 +7,7 @@
 //   node bin/ingest.js status         shows where things stand
 //   node bin/ingest.js retry          puts failed files back in the queue
 //   node bin/ingest.js rebuild        re-applies saved results with the current rules (no Gemini)
+//   node bin/ingest.js decisions      checks decisions.csv (the figures signed off by a person) against the stored figures (no Gemini)
 //   node bin/ingest.js manifest       writes the file register, the inbox list, the reference list and the notices timeline (CSV, open in Excel) from the saved state (no Gemini)
 // Options: --limit N (max files this run)  --only REGEX (only matching paths)  --no-discover  --out FILE (register)  --inbox-out FILE (inbox list)
 //          --reference-out FILE (supporting papers)  --notices-out FILE (deadlines that have passed, as a timeline)
@@ -22,6 +23,7 @@ import { buildRows, toCsv, progressLines } from '../lib/manifest.js';
 import { INBOX_COLUMNS, inboxRows, inboxBreakdown, inboxCountByFile, splitInbox, REFERENCE_COLUMNS, referenceRows, NOTICE_COLUMNS, noticeRows } from '../lib/inbox.js';
 import { sleep, log, mask, pacificDate, nextPacificReset, istString } from '../lib/util.js';
 import { ocrTools } from '../lib/ocr.js';
+import { syncDecisions, compareDecisions } from '../lib/decisions.js';
 
 const args = process.argv.slice(2);
 const cmd = args.find((a) => !a.startsWith('--')) || 'run';
@@ -196,13 +198,31 @@ async function status(ctx) {
   const { open: inbox, reference, notices } = splitInbox((await ctx.store.get('inbox')) || []);
   if (inbox.length) console.log(`\nInbox: ${inbox.length} open items\n` + inboxBreakdown(inbox).slice(0, 12).map((x) => `  ${x.count} x ${x.label}`).join('\n'));
   if (reference.length || notices.length) console.log(`Kept out of the inbox: ${reference.length} supporting paper(s) (reference.csv), ${notices.length} deadline(s) already passed (notices.csv)`);
+  const decided = Object.values((await ctx.store.get('facts')) || {}).filter((f) => f.via === 'decision').length;
+  if (decided) console.log(`Signed-off figures in use (decisions.csv): ${decided}`);
   const failed = files.filter((r) => r.status === 'failed');
   if (failed.length) console.log('\nFailed:\n' + failed.slice(0, 30).map((r) => `  - ${r.path}/${r.name}: ${r.error}`).join('\n'));
   return 0;
 }
 
+async function decisionsCmd(ctx, read) {
+  console.log(`decisions.csv: ${read.missing ? 'file not found (no figures signed off)' : `${read.decisions.length} signed-off figure(s)`}`);
+  for (const p of read.problems) console.log(`PROBLEM: ${p}`);
+  const facts = (await ctx.store.get('facts')) || {};
+  for (const r of compareDecisions(read.decisions, facts)) console.log(`  ${r.metric} | ${r.period} | ${r.entity} | ${r.scope} = ${r.value} ${r.unit === 'INR_crore' ? 'crore' : r.unit}: ${r.state}`);
+  return read.problems.length ? 1 : 0;
+}
+
 (async () => {
   const ctx = await makeCtx();
+  // The signed-off figures are copied into the store first, so that every command (also the one-time checks inside "run") sees them.
+  let read = null;
+  if (['run', 'ocr', 'discover', 'rebuild', 'decisions', 'status'].includes(cmd)) {
+    read = await syncDecisions(ctx.store);
+    for (const p of read.problems) log(`WARNING: ${p}`);
+    if (read.decisions.length) log(`decisions.csv: ${read.decisions.length} signed-off figure(s)${read.changed ? ' (changed since the last run)' : ''}`);
+  }
+  if (cmd === 'decisions') return process.exit(await decisionsCmd(ctx, read));
   if (cmd === 'doctor') return process.exit(await doctor(ctx));
   if (cmd === 'status') return process.exit(await status(ctx));
   if (cmd === 'manifest') return process.exit(await manifest(ctx));
@@ -235,7 +255,7 @@ async function status(ctx) {
     printSummary(s);
     return;
   }
-  console.log('Unknown command. Use: doctor | discover | run | ocr | status | retry | rebuild | manifest');
+  console.log('Unknown command. Use: doctor | discover | run | ocr | status | retry | rebuild | decisions | manifest');
   process.exit(2);
 })().catch((e) => {
   console.error('\nSTOPPED:', e.message);

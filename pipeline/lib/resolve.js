@@ -8,7 +8,8 @@
 // version is then applied from scratch, so stale numbers or notes never survive.
 import { sha1 } from './util.js';
 
-export const RANK = { zoho: 1, audited: 2, official: 3, live: 4, earlier: 5 };
+// 0 is a figure that was signed off by a person (decisions.csv, version 1.3.0): it is above every source, Zoho Books included.
+export const RANK = { decision: 0, zoho: 1, audited: 2, official: 3, live: 4, earlier: 5 };
 const OFFICIAL = new Set([
   'tax_return', 'valuation_report', 'loan_agreement', 'sanction_letter', 'charge_document', 'noc', 'guarantee', 'bank_statement',
   'board_resolution', 'shareholder_resolution', 'minutes', 'share_allotment', 'share_transfer', 'shareholding_pattern', 'moa_aoa',
@@ -82,6 +83,22 @@ export class Resolver {
 
   applyFact(f, src, rank) {
     const stats = { applied: 0, kept: 0, inbox: 0 };
+    // A signed-off figure (decisions.csv) is final: a file that states the same number is one more source for it, a file that states
+    // another number is only history. Neither ever reaches the inbox (version 1.3.0).
+    const decided = this.facts[factKey(f, src)];
+    if (decided && decided.rank === RANK.decision) {
+      stats.kept++;
+      if (f.status === 'verified' && f.confidence !== 'low') {
+        const same = Math.abs(decided.value - f.value) <= Math.max(1e-6, Math.abs(decided.value) * 1e-6);
+        if (same) {
+          if (!decided.also.some((a) => a.fileId === src.fileId && a.page === f.page) && decided.also.length < SOURCES_MAX) decided.also.push({ ...src, page: f.page, quote: f.quote, value: f.value, rank });
+        } else if (!decided.history.some((h) => h.source && h.source.fileId === src.fileId && h.value === f.value)) {
+          decided.history = [...decided.history, { value: f.value, rank, source: { ...src, page: f.page, quote: f.quote } }].slice(-5);
+        }
+        this.dirty.facts = true;
+      }
+      return stats;
+    }
     if (f.status !== 'verified' || f.confidence === 'low') {
       this._inbox({ kind: 'unverified_fact', key: f.key, value: f.value, unit: f.unit, reason: f.status !== 'verified' ? f.reason : 'low_confidence', source: { ...src, page: f.page, quote: f.quote } });
       stats.inbox++;

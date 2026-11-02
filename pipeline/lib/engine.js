@@ -16,6 +16,7 @@ import { pdfPageTexts, pdfPageCount, hasPdfHeader, unwrapSigned } from './pdf.js
 import { ocrTools, ocrPdfPages, ocrImage } from './ocr.js';
 import { Resolver } from './resolve.js';
 import { inboxBreakdown, splitInbox } from './inbox.js';
+import { seedDecisions } from './decisions.js';
 import { AppError, md5, log, nextPacificReset, istString } from './util.js';
 
 export class FatalError extends Error {}
@@ -693,6 +694,15 @@ export async function runQueue(ctx) {
   const relocked = await requeueLockedFiles(store, files);
   if (relocked) log(`Put ${relocked} PDF(s) that only have an edit/copy lock back in the queue (they can be read now).`);
   const resolver = ctx.resolver || await loadResolver(store);
+  try {
+    const sd = seedDecisions(resolver, (await store.get('decisions')) || []);
+    if (sd.set || sd.closed) {
+      note(`Applied ${sd.set} signed-off figure(s) from decisions.csv${sd.closed ? `; ${sd.closed} inbox item(s) about them closed` : ''}.`);
+      await saveResolver(store, resolver);
+    }
+  } catch (e) {
+    log(`WARNING: the signed-off figures (decisions.csv) could not be applied (${String(e.message || e).slice(0, 200)}); they are tried again at the next run.`);
+  }
   const dirty = {};
   const archiveCache = new Map();
   const stats = { done: 0, failed: 0, deferred: 0, expanded: 0, partial: [], failures: [], callsBefore: limiter.used, filesLimit: ctx.limit || Infinity, started: 0, dropped: 0 };
@@ -1005,6 +1015,9 @@ export async function rebuild(store) {
   // reading replaces them; only files that are gone have their figures taken out. (Version 1.2.6 left such files out by mistake.)
   const done = Object.values(files).filter((r) => (r.status === 'done' || r.status === 'pending' || r.status === 'failed') && !(r.kind === 'zip' || r.kind === 'rar')).sort(cmp);
   const resolver = new Resolver({});
+  // Signed-off figures (decisions.csv, copied into the store by every command) go in first, so that no paper can dispute them.
+  const decisions = (await store.get('decisions')) || [];
+  seedDecisions(resolver, decisions);
   let n = 0;
   for (let i = 0; i < done.length; i += 100) {
     const part = done.slice(i, i + 100);
@@ -1020,5 +1033,5 @@ export async function rebuild(store) {
   Object.keys(resolver.records).forEach((t) => resolver.dirty.records.add(t));
   NOTE_SHARDS.forEach((c) => resolver.dirty.notes.add(c));
   await saveResolver(store, resolver);
-  return { files: n, facts: Object.keys(resolver.facts).length, notes: Object.keys(resolver.notes).length, inbox: resolver.inbox.length };
+  return { files: n, facts: Object.keys(resolver.facts).length, notes: Object.keys(resolver.notes).length, inbox: resolver.inbox.length, signedOff: decisions.length };
 }
