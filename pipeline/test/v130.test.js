@@ -90,22 +90,25 @@ test('a missing file means no decisions and no problem; an unreadable path repor
 test('the decisions.csv that ships with the pipeline is valid, complete and has evidence on every row', () => {
   const r = readDecisions(DECISIONS_FILE);
   assert.deepEqual(r.problems, []);
-  assert.equal(r.decisions.length, 10);
+  assert.ok(r.decisions.length >= 10);
   for (const d of r.decisions) {
     assert.ok(d.basis.length > 40, `${d.key}: the basis names the paper`);
     assert.equal(d.decidedOn, '2026-11-02');
+  }
+  // the ten figures of version 1.3.0 are the first rows and stay as they were
+  for (const d of r.decisions.slice(0, 10)) {
     assert.equal(d.entity.toLowerCase(), 'rpel');
     assert.equal(d.scope, 'standalone');
     assert.ok(d.value > 0 && d.value < 1000, `${d.key}: a crore value`);
   }
-  assert.equal(new Set(r.decisions.map((d) => d.key)).size, 10);
+  assert.equal(new Set(r.decisions.map((d) => d.key)).size, r.decisions.length);
 });
 
 // ---------------------------------------------------------------- putting decisions into a resolver
 test('a decision becomes the stored figure with rank "decision", its evidence as the source, and the unit in crore', () => {
   const r = new Resolver({});
   const out = seedDecisions(r, one());
-  assert.deepEqual(out, { set: 1, same: 0, closed: 0 });
+  assert.deepEqual(out, { set: 1, same: 0, closed: 0, rejected: 0 });
   const f = r.facts[KEY];
   assert.equal(f.value, 184.461814);
   assert.equal(f.rank, RANK.decision);
@@ -123,7 +126,7 @@ test('seeding twice changes nothing the second time', () => {
   seedDecisions(r, one());
   r.dirty.facts = false;
   const out = seedDecisions(r, one());
-  assert.deepEqual(out, { set: 0, same: 1, closed: 0 });
+  assert.deepEqual(out, { set: 0, same: 1, closed: 0, rejected: 0 });
   assert.equal(r.dirty.facts, false);
 });
 

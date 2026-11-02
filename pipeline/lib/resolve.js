@@ -59,6 +59,7 @@ export class Resolver {
     this.notes = state.notes || {}; // note id -> note
     this.dirty = { facts: false, inbox: false, records: new Set(), notes: new Set() };
     this.inboxIds = new Set(this.inbox.map((i) => i.id));
+    this.rejected = new Set(); // keys of readings a person checked and rejected (decisions.csv, version 1.3.1)
   }
 
   _inbox(item) {
@@ -100,6 +101,7 @@ export class Resolver {
       return stats;
     }
     if (f.status !== 'verified' || f.confidence === 'low') {
+      if (this.rejected.has(f.key)) { stats.kept++; return stats; }
       this._inbox({ kind: 'unverified_fact', key: f.key, value: f.value, unit: f.unit, reason: f.status !== 'verified' ? f.reason : 'low_confidence', source: { ...src, page: f.page, quote: f.quote } });
       stats.inbox++;
       return stats;

@@ -73,7 +73,7 @@ If the dashboard repository is not the one where you put this folder, the files 
 ## Reading the result
 
 * **Each run** shows a summary on its Actions page: calls used today, files done, waiting, failed, skipped, how many days are left, which files were only read in part, and which failed.
-* **Commands** (Actions > Run workflow): `run` (normal), `ocr` (only the free scanned-page check, no Gemini calls, about 15-25 minutes), `doctor` (check connections), `status` (where things stand, no Gemini), `discover` (list Drive only), `retry` (put non-permanent failures back), `rebuild` (re-apply saved results with the current rules, no Gemini), `manifest` (only rewrite the file register and the inbox, reference and notices lists; `status` also does this), `decisions` (check the signed-off figures in `decisions.csv` against the stored figures, no Gemini).
+* **Commands** (Actions > Run workflow): `run` (normal), `ocr` (only the free scanned-page check, no Gemini calls, about 15-25 minutes), `doctor` (check connections), `status` (where things stand, no Gemini), `discover` (list Drive only), `retry` (put non-permanent failures back), `rebuild` (re-apply saved results with the current rules, no Gemini), `manifest` (only rewrite the file register and the inbox, reference and notices lists; `status` also does this), `decisions` (check the signed-off figures and rejected readings in `decisions.csv` against the stored figures, no Gemini).
 * **Database** (Upstash keys, all start with `rpel:`):
 
   | Key | Content |
@@ -130,8 +130,8 @@ Some numbers cannot be settled by a machine: two papers of the same standing sta
 | `figure` | the figure name as in the register (for example `total_income`, `profit_before_tax`) |
 | `period` | a financial year (`FY2022-23`) or a date (`2015-03-31`) |
 | `company` | `RPEL` or the full name; the same spelling rules as in the papers apply |
-| `scope` | `standalone` or `consolidated` |
-| `value` | the decided value, in rupees crore for money |
+| `scope` | `standalone` or `consolidated` for company figures; the holder for `shares_held` and `holding_percent`; the lender and facility for loan figures (exactly as the inbox shows it) |
+| `value` | the decided value, in rupees crore for money; or the word `reject` (see below) |
 | `page` | page of the paper where it was read (optional) |
 | `basis` | **required**: the paper and the line the number was read from |
 | `decided_on`, `note` | the date of the decision and why the other numbers were not taken (optional) |
@@ -143,7 +143,9 @@ What a decision does:
 * the figure it replaced, and every other number found later in a paper, is kept as history, never as a rival; a paper that states the same number is listed as one more source;
 * it survives `rebuild` and every later `run`, because the file is read each time (the rows are copied into the database on every command except `doctor`, `manifest` and `retry`).
 
-To add or change a decision: edit the file, push, run `rebuild`, then `manifest`. To withdraw one: delete the row, push, run `rebuild`. The `decisions` command lists every row and says whether it is in use; a row with a problem (unknown figure name, a period that is not a year or a date, a value that is not a number or too large for crore, an empty `basis`, a figure decided twice) is left out and named, and the rest still count. Version 1.3.0 ships ten decisions made on 2 Nov 2026 after checking the primary papers (ROC XBRL filings, audited statements, minutes); each row names its paper.
+**Rejecting a wrong reading (since 1.3.1).** A row whose `value` is the word `reject` says: this reading was checked against the paper and is not a fact (a proposal instead of a holding, a transfer quantity, a balance-sheet date on a whole-year figure, a number from the wrong field). It stores nothing; it closes the inbox items parked under that key and keeps the same reading from being parked again when the paper is read again. `basis` says why the reading is wrong. A figure and a rejection cannot share one key. A rejection never hides a disagreement between two papers and never removes a stored figure.
+
+To add or change a decision: edit the file, push, run `rebuild`, then `manifest`. To withdraw one: delete the row, push, run `rebuild`. The `decisions` command lists every row and says whether it is in use; a row with a problem (unknown figure name, a period that is not a year or a date, a value that is not a number or too large for crore, an empty `basis`, a figure decided twice) is left out and named, and the rest still count. Version 1.3.0 shipped ten decisions made on 2 Nov 2026 after checking the primary papers (ROC XBRL filings, audited statements, minutes). Version 1.3.1 adds 143 more figures and 21 rejected readings from a second check on the same day, in which every one of the 210 unconfirmed readings left in the inbox was read again in its original paper; each row names its paper. Four readings (three subjects) stay open on purpose: the Noor Rides share count (100 in the contract, 300 in the commercial register; the company has to say which is right), the HDFC MG Hector car loan (listed under the separate 'cyrun' heading of the MIS, so it may not be an RPEL loan), and the ICICI overdraft balance of 12 March 2025 (its annexure is too large to open). The `decisions` command shows a figure, a rejection or a difference from the stored figure for each row.
 
 ## Scanned pages: the free OCR check
 

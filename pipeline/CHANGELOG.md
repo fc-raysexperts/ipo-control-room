@@ -1,5 +1,16 @@
 # Changelog (data room reader)
 
+## 1.3.1 - 2 Nov 2026
+
+Asked for after the 1.3.0 run (inbox 250 -> 229): look at all the remaining readings and settle the final figures. All 210 unconfirmed readings were read again in their original papers (159 confirmed, 36 corrected, 15 not verifiable). Extract the ZIP over the project root, push, then run `rebuild` and `manifest` (`decisions` shows the result row by row).
+
+* **143 more signed-off figures** in `pipeline/decisions.csv` (shares, holdings, face values, capital, borrowings, current assets and liabilities, revenue, tax, loan limits and rates, issue prices), each with the paper and line it was read from. 36 of them correct a reading that was wrong: unit slips (a loan of Rs 18 crore read as 1.8; Rs 6.3 crore as 63), a dropped digit in three MGT-7 turnover figures, a total of the wrong lines, a whole-year figure given a balance-sheet date.
+* **Rejected readings.** A row with the value `reject` closes a reading that was checked and is not a fact, and keeps it from coming back when the paper is read again. 21 ship: share-transfer slips read as holdings, a proposed bonus capital, an authorised share count read as shares outstanding, a borrowing limit read as paid-up capital, the 6-month MCLR read as 6 per cent, a deposit rate read as an overdraft rate, and similar. A rejection stores nothing and never closes a disagreement between papers.
+* **Four readings (three subjects) stay in the inbox on purpose:** Noor Rides share count, two readings (100 in the contract of 11 Mar 2024, 300 in the commercial register of 14 Mar 2024), the HDFC MG Hector car-loan rate (may be Cyrun Infra's loan, not RPEL's), and the ICICI overdraft balance of 12 Mar 2025 (the annexure is too large to open). The inbox goes from 229 to 23.
+* **Five ICICI rates decided from the loan agreements** because their annexure (45.7 MB) cannot be opened; the rows say so.
+* **Unscoped readings of a decided number are closed with it** (the leftover EMOA reading of 6 crore authorised capital).
+* Tests: 247 (10 new: the unscoped reading, reject rows read and refused, closing, not parked again, conflicts untouched, the command output, the shipped file). The 1.3.0 shipped-file test now allows more than ten rows.
+
 ## 1.3.0 - 2 Nov 2026
 
 Asked for after the run-20 inbox (16 disagreements between papers of the same standing): check the disputed numbers against the primary papers and use the ones that are right. Extract the ZIP over the project root, push, then run `rebuild` and `manifest`.

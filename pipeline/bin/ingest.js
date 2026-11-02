@@ -206,10 +206,11 @@ async function status(ctx) {
 }
 
 async function decisionsCmd(ctx, read) {
-  console.log(`decisions.csv: ${read.missing ? 'file not found (no figures signed off)' : `${read.decisions.length} signed-off figure(s)`}`);
+  const nRej = read.decisions.filter((d) => d.rejected).length;
+  console.log(`decisions.csv: ${read.missing ? 'file not found (no figures signed off)' : `${read.decisions.length - nRej} signed-off figure(s), ${nRej} rejected reading(s)`}`);
   for (const p of read.problems) console.log(`PROBLEM: ${p}`);
   const facts = (await ctx.store.get('facts')) || {};
-  for (const r of compareDecisions(read.decisions, facts)) console.log(`  ${r.metric} | ${r.period} | ${r.entity} | ${r.scope} = ${r.value} ${r.unit === 'INR_crore' ? 'crore' : r.unit}: ${r.state}`);
+  for (const r of compareDecisions(read.decisions, facts)) console.log(`  ${r.metric} | ${r.period} | ${r.entity} | ${r.scope} ${r.rejected ? 'REJECTED' : `= ${r.value} ${r.unit === 'INR_crore' ? 'crore' : r.unit}`}: ${r.state}`);
   return read.problems.length ? 1 : 0;
 }
 
@@ -220,7 +221,7 @@ async function decisionsCmd(ctx, read) {
   if (['run', 'ocr', 'discover', 'rebuild', 'decisions', 'status'].includes(cmd)) {
     read = await syncDecisions(ctx.store);
     for (const p of read.problems) log(`WARNING: ${p}`);
-    if (read.decisions.length) log(`decisions.csv: ${read.decisions.length} signed-off figure(s)${read.changed ? ' (changed since the last run)' : ''}`);
+    if (read.decisions.length) log(`decisions.csv: ${read.decisions.filter((d) => !d.rejected).length} signed-off figure(s), ${read.decisions.filter((d) => d.rejected).length} rejected reading(s)${read.changed ? ' (changed since the last run)' : ''}`);
   }
   if (cmd === 'decisions') return process.exit(await decisionsCmd(ctx, read));
   if (cmd === 'doctor') return process.exit(await doctor(ctx));

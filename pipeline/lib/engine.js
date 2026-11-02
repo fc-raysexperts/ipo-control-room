@@ -1033,5 +1033,5 @@ export async function rebuild(store) {
   Object.keys(resolver.records).forEach((t) => resolver.dirty.records.add(t));
   NOTE_SHARDS.forEach((c) => resolver.dirty.notes.add(c));
   await saveResolver(store, resolver);
-  return { files: n, facts: Object.keys(resolver.facts).length, notes: Object.keys(resolver.notes).length, inbox: resolver.inbox.length, signedOff: decisions.length };
+  return { files: n, facts: Object.keys(resolver.facts).length, notes: Object.keys(resolver.notes).length, inbox: resolver.inbox.length, signedOff: decisions.filter((d) => !d.rejected).length };
 }

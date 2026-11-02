@@ -1,4 +1,4 @@
-// Signed-off figures (version 1.3.0).
+// Signed-off figures (version 1.3.0; reject rows added in 1.3.1).
 //
 // Some numbers cannot be settled by the machine: two papers of the same standing state different figures (a total and one of its
 // parts, a figure before and after an adjustment, a definition). A person looks at the papers, decides, and writes the decision in
@@ -7,6 +7,9 @@
 //   - closes the inbox items that were about that figure (disagreements and parked readings);
 //   - keeps the figure it replaced, and any other number found later in a file, as history (never as a rival);
 //   - survives "rebuild" and every later "run", because it is read from the file each time.
+// A row whose value is the word "reject" is a signed-off NO: the reading at that key was checked against the paper and is not a fact
+// (wrong field, wrong period, a proposal, a transfer quantity). It sets no figure; it only closes the inbox items for that key, and
+// readings of the same key that arrive later are not parked in the inbox again.
 // To change a decision, edit the row and run "rebuild". To withdraw one, delete the row and run "rebuild".
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -67,19 +70,23 @@ export function parseDecisions(text) {
     const company = get('company');
     if (!company) return bad('the company is empty');
     const scope = get('scope').toLowerCase() || 'unspecified';
-    const value = Number(get('value').replace(/,/g, ''));
-    if (get('value') === '' || !Number.isFinite(value)) return bad(`the value "${get('value')}" is not a number`);
-    if (def.kind === 'money' && Math.abs(value) > 1e6) return bad('money is written in crore; this value is too large to be crore');
-    if (def.kind === 'percent' && (value < 0 || value > 100)) return bad('a percentage must be between 0 and 100');
-    if (!get('basis')) return bad('"basis" (where the number was read) is empty; a decision always names its evidence');
-    const unit = DEFAULT_UNIT[def.kind] || 'count';
+    const rejected = /^reject(ed)?$/i.test(get('value'));
+    const value = rejected ? null : Number(get('value').replace(/,/g, ''));
+    if (!rejected) {
+      if (get('value') === '' || !Number.isFinite(value)) return bad(`the value "${get('value')}" is not a number (write the word reject to close a wrong reading)`);
+      if (def.kind === 'money' && Math.abs(value) > 1e6) return bad('money is written in crore; this value is too large to be crore');
+      if (def.kind === 'percent' && (value < 0 || value > 100)) return bad('a percentage must be between 0 and 100');
+    }
+    if (!get('basis')) return bad('"basis" (where the number was read, or why the reading is wrong) is empty; a decision always names its evidence');
+    const unit = rejected ? null : (DEFAULT_UNIT[def.kind] || 'count');
     const entity = canonEntity(company) || company; // "rpel" and "Rays Power Experts Limited" are the same company, as in the papers
     const key = `${figure}|${period}|${entityKey(entity)}|${scope}`;
     if (seen.has(key)) return bad(`the same figure is already decided on line ${seen.get(key)}`);
     seen.set(key, line);
     const pg = Number.parseInt(get('page'), 10);
     out.decisions.push({
-      key, metric: figure, period, entity, scope, value: Math.round(value * 1e6) / 1e6, unit,
+      key, metric: figure, period, entity, scope, value: rejected ? null : Math.round(value * 1e6) / 1e6, unit,
+      ...(rejected ? { rejected: true } : {}),
       page: Number.isFinite(pg) && pg > 0 ? pg : null, basis: get('basis'), decidedOn: get('decided_on') || null, note: get('note') || null,
     });
   });
@@ -102,9 +109,11 @@ const sameNumber = (a, b) => Math.abs(a - b) <= Math.max(1e-6, Math.abs(b) * 1e-
 // numbers move to history, sources that stated the same number stay as extra sources. Inbox items about decided figures are closed.
 // Safe to run again and again (a decision that is already in place is left alone).
 export function seedDecisions(resolver, decisions = []) {
-  const out = { set: 0, same: 0, closed: 0 };
+  const out = { set: 0, same: 0, closed: 0, rejected: 0 };
   const keys = new Set();
+  const rejectKeys = new Set();
   for (const d of decisions) {
+    if (d.rejected) { rejectKeys.add(d.key); out.rejected++; continue; }
     keys.add(d.key);
     const cur = resolver.facts[d.key];
     if (cur && cur.rank === RANK.decision && cur.value === d.value && cur.decidedOn === d.decidedOn && cur.source && cur.source.quote === d.basis && cur.source.page === d.page && cur.note === d.note) { out.same++; continue; }
@@ -131,8 +140,15 @@ export function seedDecisions(resolver, decisions = []) {
     resolver.dirty.facts = true;
     out.set++;
   }
-  if (keys.size) {
-    const closing = resolver.inbox.filter((i) => keys.has(i.key) && (i.kind === 'conflict' || i.kind === 'unverified_fact'));
+  resolver.rejected = rejectKeys; // applyFact leaves readings of these keys out of the inbox
+  if (keys.size || rejectKeys.size) {
+    // A reading that names no scope ("unspecified") and states the decided number is the same fact: it is closed too (version 1.3.1).
+    const baseOf = (k) => String(k).split('|').slice(0, 3).join('|');
+    const decidedValues = new Map();
+    for (const d of decisions) { if (d.rejected) continue; const b = baseOf(d.key); decidedValues.set(b, [...(decidedValues.get(b) || []), d.value]); }
+    const sameFact = (i) => i.kind === 'unverified_fact' && typeof i.value === 'number' && String(i.key).endsWith('|unspecified') &&
+      (decidedValues.get(baseOf(i.key)) || []).some((v) => sameNumber(v, i.value));
+    const closing = resolver.inbox.filter((i) => (keys.has(i.key) && (i.kind === 'conflict' || i.kind === 'unverified_fact')) || (rejectKeys.has(i.key) && i.kind === 'unverified_fact') || sameFact(i));
     // A paper that sat in a disagreement was never stored as a source. It is now: as one more source when it states the decided
     // number, as history when it states another (so the result does not depend on whether the paper or the decision came first).
     for (const i of closing) {
@@ -169,6 +185,7 @@ export async function syncDecisions(store, file) {
 export function compareDecisions(decisions, facts) {
   return decisions.map((d) => {
     const cur = facts[d.key];
+    if (d.rejected) return { ...d, stored: cur ? cur.value : null, state: cur ? 'rejected reading; a stored figure exists under this key and is left alone' : 'rejected reading (its inbox items are closed by rebuild or run)' };
     const state = !cur ? 'not stored yet (run or rebuild applies it)'
       : cur.rank === RANK.decision && cur.value === d.value ? 'in use'
         : cur.rank === RANK.decision ? 'an older decision is stored (rebuild applies this one)'
