@@ -7,8 +7,9 @@
 //   node bin/ingest.js status         shows where things stand
 //   node bin/ingest.js retry          puts failed files back in the queue
 //   node bin/ingest.js rebuild        re-applies saved results with the current rules (no Gemini)
-//   node bin/ingest.js manifest       writes the file register and the inbox list (CSV, open in Excel) from the saved state (no Gemini)
+//   node bin/ingest.js manifest       writes the file register, the inbox list, the reference list and the notices timeline (CSV, open in Excel) from the saved state (no Gemini)
 // Options: --limit N (max files this run)  --only REGEX (only matching paths)  --no-discover  --out FILE (register)  --inbox-out FILE (inbox list)
+//          --reference-out FILE (supporting papers)  --notices-out FILE (deadlines that have passed, as a timeline)
 import fs from 'node:fs';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { loadConfig } from '../lib/config.js';
@@ -18,7 +19,7 @@ import { Drive } from '../lib/drive.js';
 import { Gemini, GeminiError, parseJsonAnswer } from '../lib/gemini.js';
 import { discover, runQueue, retryFailed, rebuild, batchOf, FatalError } from '../lib/engine.js';
 import { buildRows, toCsv, progressLines } from '../lib/manifest.js';
-import { INBOX_COLUMNS, inboxRows, inboxBreakdown, inboxCountByFile } from '../lib/inbox.js';
+import { INBOX_COLUMNS, inboxRows, inboxBreakdown, inboxCountByFile, splitInbox, REFERENCE_COLUMNS, referenceRows, NOTICE_COLUMNS, noticeRows } from '../lib/inbox.js';
 import { sleep, log, mask, pacificDate, nextPacificReset, istString } from '../lib/util.js';
 import { ocrTools } from '../lib/ocr.js';
 
@@ -43,7 +44,7 @@ function printSummary(s) {
     ...(s.ocr && s.ocr.unavailable ? [`Scanned-page check could not run: ${s.ocr.unavailable}`] : []),
     ...(s.ocr && s.ocr.files ? [`Scanned-page check (free OCR): ${s.ocr.files} file(s) looked at, ${s.ocr.pages} page(s) read, ${s.ocr.confirmed} figure(s)/entries confirmed, ${s.ocr.noMatch + s.ocr.noText} not confirmed${s.ocr.filesLeft ? `; ${s.ocr.filesLeft} file(s) wait for the next run` : ''}`] : []),
     ...(s.repairs && s.repairs.length ? s.repairs.map((m) => `One-time check: ${m}`) : []),
-    `Stored: ${s.factsStored} figures, ${s.recordsStored} register entries, ${s.notesStored ?? 0} notes, ${s.inbox} items in the inbox`,
+    `Stored: ${s.factsStored} figures, ${s.recordsStored} register entries, ${s.notesStored ?? 0} notes, ${s.inbox} open items in the inbox${s.referenceItems || s.noticeItems ? ` (and ${s.referenceItems || 0} supporting paper(s) in reference.csv, ${s.noticeItems || 0} past deadline(s) in notices.csv)` : ''}`,
     ...(s.inboxByReason && s.inboxByReason.length ? ['Inbox by reason:', ...s.inboxByReason.map((x) => `  ${x.count} x ${x.label}`)] : []),
     ...(s.withdrawn ? [`Withdrawn because the file left Drive: ${s.withdrawn}`] : []),
     ...(s.pace ? [`Pace check (our own count): in the busiest 60 seconds ${s.pace.peakStarts} calls were started and about ${Math.round(s.pace.peakTokens / 1000)}K tokens were used (Google's free limit: 15 calls, 250K tokens). Token estimate correction: x${s.pace.scale}${s.pace.slowdowns ? `; slowed down ${s.pace.slowdowns} time(s) because Google said "too many requests"` : ''}`] : []),
@@ -155,7 +156,8 @@ async function doctor(ctx) {
 async function manifest(ctx) {
   const files = Object.values(await ctx.store.hgetall('files'));
   const out = opt('out') || 'file-register.csv';
-  const inbox = (await ctx.store.get('inbox')) || [];
+  const all = (await ctx.store.get('inbox')) || [];
+  const { open: inbox, reference, notices } = splitInbox(all);
   const rows = buildRows(files, { dailyCap: ctx.cfg.dailyCap, inboxByFile: inboxCountByFile(inbox) });
   fs.writeFileSync(out, toCsv(rows));
   const by = (k) => rows.reduce((m, r) => ((m[r[k]] = (m[r[k]] || 0) + 1), m), {});
@@ -163,7 +165,17 @@ async function manifest(ctx) {
   const inboxOut = opt('inbox-out');
   if (inboxOut) {
     fs.writeFileSync(inboxOut, toCsv(inboxRows(inbox), INBOX_COLUMNS));
-    lines.push(`Inbox list written to ${inboxOut}: ${inbox.length} items`, ...inboxBreakdown(inbox).slice(0, 12).map((x) => `  ${x.count} x ${x.label}`));
+    lines.push(`Inbox list written to ${inboxOut}: ${inbox.length} open items`, ...inboxBreakdown(inbox).slice(0, 12).map((x) => `  ${x.count} x ${x.label}`));
+  }
+  const refOut = opt('reference-out');
+  if (refOut) {
+    fs.writeFileSync(refOut, toCsv(referenceRows(reference), REFERENCE_COLUMNS));
+    lines.push(`Reference list written to ${refOut}: ${reference.length} supporting paper(s) (not the kind of document expected; kept out of the inbox)`);
+  }
+  const noticeOut = opt('notices-out');
+  if (noticeOut) {
+    fs.writeFileSync(noticeOut, toCsv(noticeRows(notices), NOTICE_COLUMNS));
+    lines.push(`Notices timeline written to ${noticeOut}: ${notices.length} deadline(s) that have already passed, earliest first`);
   }
   console.log(lines.join('\n'));
   stepSummary(['## File register', '', ...lines.map((l) => (l.startsWith('  ') ? l : `- ${l}`))]);
@@ -181,8 +193,9 @@ async function status(ctx) {
   console.log(`Calls today (${ctx.limiter.day}): ${ctx.limiter.used} of ${ctx.cfg.dailyCap}`);
   const last = await ctx.store.get('lastrun');
   if (last) printSummary(last);
-  const inbox = (await ctx.store.get('inbox')) || [];
-  if (inbox.length) console.log(`\nInbox: ${inbox.length} items\n` + inboxBreakdown(inbox).slice(0, 12).map((x) => `  ${x.count} x ${x.label}`).join('\n'));
+  const { open: inbox, reference, notices } = splitInbox((await ctx.store.get('inbox')) || []);
+  if (inbox.length) console.log(`\nInbox: ${inbox.length} open items\n` + inboxBreakdown(inbox).slice(0, 12).map((x) => `  ${x.count} x ${x.label}`).join('\n'));
+  if (reference.length || notices.length) console.log(`Kept out of the inbox: ${reference.length} supporting paper(s) (reference.csv), ${notices.length} deadline(s) already passed (notices.csv)`);
   const failed = files.filter((r) => r.status === 'failed');
   if (failed.length) console.log('\nFailed:\n' + failed.slice(0, 30).map((r) => `  - ${r.path}/${r.name}: ${r.error}`).join('\n'));
   return 0;

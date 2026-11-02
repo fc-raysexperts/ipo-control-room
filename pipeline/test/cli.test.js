@@ -165,7 +165,7 @@ test('manifest also writes the inbox list (why each item is parked), and the run
   const w = await world(async () => interactionReply({
     doc: { type: 'other', matches_expected: true, title: 'x', date: null, parties: [], entity: 'Rays Power Experts Limited', period_covered: null, summary: 'Share capital statement.', readable: true, note: null },
     facts: [{ metric: 'paid_up_share_capital', scope: null, period: '2026-03-31', value: 10, unit: 'INR_crore', page: 1, quote: 'a line that is not in the file at all, honestly', confidence: 'high', entity: null }],
-    records: [], notes: [], flags: [{ kind: 'deadline', text: 'Filing due on 30 November 2026', page: 1, quote: null }],
+    records: [], notes: [], flags: [{ kind: 'deadline', text: 'Filing due on 30 November 2099', page: 1, quote: null }],
   }));
   const reg = path.join(w.dir, 'register.csv');
   const inb = path.join(w.dir, 'inbox.csv');
@@ -175,7 +175,7 @@ test('manifest also writes the inbox list (why each item is parked), and the run
     assert.match(r.out, /Inbox by reason:\n\s+1 x Figure not confirmed: quote not found on the page/);
     const m = await cli(['manifest', '--out', reg, '--inbox-out', inb], w.env);
     assert.equal(m.code, 0, m.out);
-    assert.match(m.out, /Inbox list written to .*inbox\.csv: 2 items/);
+    assert.match(m.out, /Inbox list written to .*inbox\.csv: 2 open items/);
     const csv = fs.readFileSync(inb, 'utf8');
     assert.equal(csv.charCodeAt(0), 0xfeff);
     assert.match(csv, /Why it is in the inbox,Figure,Period,Company/);
@@ -183,7 +183,48 @@ test('manifest also writes the inbox list (why each item is parked), and the run
     assert.match(csv, /Flagged by Gemini: deadline/);
     assert.match(fs.readFileSync(reg, 'utf8'), /Items in inbox/);
     const st = await cli(['status'], w.env);
-    assert.match(st.out, /Inbox: 2 items/);
+    assert.match(st.out, /Inbox: 2 open items/);
+  } finally { await w.close(); }
+});
+
+test('version 1.2.9: manifest writes reference.csv (papers that are not what the folder expects) and notices.csv (deadlines that have passed); only future deadlines stay in the inbox', async () => {
+  const w = await world(async (call) => {
+    // the same file is read twice? no: one file, one answer with a past deadline, a future deadline and a document that is not what was expected
+    return interactionReply({
+      doc: { type: 'presentation', matches_expected: false, title: 'Product brochure', date: '2019-02-20', parties: [], entity: 'Rays Power Experts Limited', period_covered: null, summary: 'A brochure.', readable: true, note: 'A marketing brochure, not a financial paper' },
+      facts: [], records: [],
+      flags: [
+        { kind: 'deadline', text: 'Reply to the notice by 05/03/2019', page: 1, quote: 'reply by 05/03/2019' },
+        { kind: 'deadline', text: 'Hearing is fixed for 05/11/2099', page: 1, quote: 'hearing 05/11/2099' },
+        { kind: 'red_flag', text: 'Penalty clause is open ended', page: 1, quote: 'penalty' },
+      ],
+    });
+  });
+  const reg = path.join(w.dir, 'register.csv'), inb = path.join(w.dir, 'inbox.csv'), ref = path.join(w.dir, 'reference.csv'), not = path.join(w.dir, 'notices.csv');
+  try {
+    const r = await cli(['run'], w.env);
+    assert.equal(r.code, 0, r.out);
+    const m = await cli(['manifest', '--out', reg, '--inbox-out', inb, '--reference-out', ref, '--notices-out', not], w.env);
+    assert.equal(m.code, 0, m.out);
+    assert.match(m.out, /Inbox list written to .*inbox\.csv: 2 open items/);
+    assert.match(m.out, /Reference list written to .*reference\.csv: 1 /);
+    assert.match(m.out, /Notices timeline written to .*notices\.csv: 1 /);
+    const inbox = fs.readFileSync(inb, 'utf8');
+    assert.match(inbox, /05\/11\/2099/, 'the future hearing stays open');
+    assert.match(inbox, /Penalty clause is open ended/);
+    assert.ok(!/05\/03\/2019/.test(inbox), 'the past deadline is not in the inbox');
+    assert.ok(!/Product brochure|marketing brochure/.test(inbox), 'the reference paper is not in the inbox');
+    const notices = fs.readFileSync(not, 'utf8');
+    assert.equal(notices.charCodeAt(0), 0xfeff);
+    assert.match(notices, /Date due,How the date was found/);
+    assert.match(notices, /2019-03-05,date in the text,deadline,Reply to the notice by 05\/03\/2019/);
+    const reference = fs.readFileSync(ref, 'utf8');
+    assert.match(reference, /Document type \(as read\),Document date,Folder path,File name,What the file is/);
+    assert.match(reference, /presentation,2019-02-20,Capital Structure,a\.txt/);
+    const st = await cli(['status'], w.env);
+    assert.match(st.out, /Inbox: 2 open items/);
+    assert.match(st.out, /1 supporting paper\(s\) \(reference\.csv\)/);
+    assert.match(st.out, /1 deadline\(s\) already passed \(notices\.csv\)/);
   } finally { await w.close(); }
 });
 

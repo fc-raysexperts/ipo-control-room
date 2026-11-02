@@ -8,7 +8,7 @@ const TO_CRORE = { INR: 1e-7, INR_thousand: 1e-4, INR_lakh: 1e-2, INR_million: 0
 // The units a figure may be given in. "Hundreds" (statements headed "Amount in hundreds") is only ever a unit the model
 // declares: it is NOT one of the other writings tried when a figure is looked for in its quote (TO_CRORE), because that would
 // make a figure 100 times too big match a quote about 100 times less - exactly the error the check exists to catch.
-const UNIT_FACTOR = { ...TO_CRORE, INR_hundred: 1e-5 };
+export const UNIT_FACTOR = { ...TO_CRORE, INR_hundred: 1e-5 };
 const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
 
 // ---------- text matching ----------
@@ -127,7 +127,87 @@ export function tableQuoteFound(idx, quote) {
   }
   return false;
 }
+// ---- version 1.2.9: table rows with unit tags, and pages whose "text layer" is junk ----
+// XBRL statements printed as PDF put a unit tag between the label and every number: "Par value per share [INR/shares] 10 [INR/shares] 10",
+// "Percentage of shareholding in company 70.00% 70.00% 30.00% 30.00%". The quote usually drops the tags and names one of the columns.
+// It is found when its label words stand one after the other in the page text (tags in square brackets do not count) and every number
+// of the quote is one of the cells of that row, i.e. among the numbers that follow the label before the next label begins.
+let ROW_TOK = null; // built on first use (GROUPED is defined further down)
+const ROW_UNITS = new Set(['inr', 'rs', 'rupees', 'rupee', 'crore', 'crores', 'lakh', 'lakhs', 'pure', 'shares', 'share', 'percent', 'usd', 'aed']);
+function rowTokens(text) {
+  const out = [];
+  ROW_TOK ||= new RegExp(`${GROUPED.source}|\\d+(?:\\.\\d+)?|[\\p{L}][\\p{L}\\p{N}]*`, 'gu');
+  for (const m of String(text == null ? '' : text).normalize('NFKC').replace(/\[[^\]\n]{1,24}\]/g, ' ').matchAll(ROW_TOK)) {
+    out.push(/^\d/.test(m[0]) ? { n: parseFloat(m[0].replace(/,/g, '')) } : { w: m[0].toLowerCase() });
+  }
+  return out;
+}
+function rowPiece(page, piece) {
+  const q = rowTokens(piece);
+  const lead = q.findIndex((t) => t.n !== undefined);
+  if (lead < 2) return false;
+  let label = q.slice(0, lead).map((t) => t.w).filter(Boolean);
+  while (label.length && /^[ivx]{1,4}$/.test(label[0])) label.shift(); // "(i)", "(ii)" in front of a label
+  if (label.length < 2 || label.join('').length < 10) return false;
+  const want = q.slice(lead);
+  if (want.length > 6 || want.some((t) => t.w !== undefined && !ROW_UNITS.has(t.w))) return false; // words after the numbers: not a plain row
+  const nums = want.filter((t) => t.n !== undefined).map((t) => t.n);
+  const same = (a, b) => Math.abs(a - b) < 5e-7; // the same printed number (a figure of ten digits that differs in the last one is another number)
+  const toks = page.toks;
+  for (let i = 0; i + label.length <= toks.length; i++) {
+    let ok = true;
+    for (let j = 0; j < label.length; j++) if (toks[i + j].w !== label[j]) { ok = false; break; }
+    if (!ok) continue;
+    const cells = [];
+    for (let k = i + label.length; k < toks.length && cells.length < 12; k++) {
+      const t = toks[k];
+      if (t.n !== undefined) cells.push(t.n);
+      else if (!ROW_UNITS.has(t.w)) break; // the next label begins
+    }
+    if (nums.every((n) => cells.some((c) => same(c, n)))) return true;
+  }
+  return false;
+}
+export function rowQuoteFound(idx, quote) {
+  if (!idx || !idx.raw) return false;
+  const pieces = String(quote == null ? '' : quote).split(/\.{3,}|…/).map((x) => x.trim()).filter(Boolean);
+  if (!pieces.length || pieces.length > 4) return false;
+  if (!idx.row) idx.row = { toks: rowTokens(idx.raw) };
+  return pieces.every((p) => rowPiece(idx.row, p));
+}
+
+// Some scanned papers carry a "text layer" made by a poor OCR program ("Signmul't:, Of Wilnc,s 1lis N"mc"). It is long enough to look
+// like text, but a quote can never be found in it. Such a page is treated like a scan: it is read again by OCR. A page counts as junk
+// when many of its characters are stray symbols, or when it has plenty of words and almost none of them is an ordinary English word.
+const COMMON = new Set(('the of and to in for is are was were be been by on at as with from that this which shall may not or any all such under it its their ' +
+  'company limited private shares share capital equity name address director directors rupees rs each total number date year page form no ' +
+  'amount value fully paid issued authorised subscribed registered office india act article articles memorandum association agree take ' +
+  'persons whose names sign signature witness occupation father son daughter wife age annual return financial statement balance sheet ' +
+  'profit loss income tax notice order bank loan account interest rate per cent month months day days between dated hereby has have had will').split(/\s+/));
+export function garbageLayer(raw) {
+  const t = String(raw == null ? '' : raw).normalize('NFKC');
+  const flat = t.replace(/\s+/g, '');
+  if (flat.length < 40) return false;
+  const stray = (flat.match(/[^\p{L}\p{N}.,()%/:;&'’"₹\-@#+*=<>?!\[\]]/gu) || []).length / flat.length;
+  const words = (t.match(/\p{L}{2,}/gu) || []).map((w) => w.toLowerCase());
+  const odd = (flat.match(/[|~^`{}\\_]/g) || []).length / flat.length;
+  if (stray + odd > 0.06) return true;
+  if (words.length >= 30) {
+    const common = words.filter((w) => COMMON.has(w)).length / words.length;
+    if (common < 0.05) return true;
+  }
+  return false;
+}
+
 export function quoteFoundOnPage(idx, quote, loose) {
+  return foundPlain(idx, quote, loose) || (!!loose && rowQuoteFound(idx, quote));
+}
+// How was a quote found? 'text' (as printed, or by the older checks), 'row' (a table row with unit tags, version 1.2.9) or null.
+export function foundVia(idx, quote) {
+  if (foundPlain(idx, quote, true)) return 'text';
+  return rowQuoteFound(idx, quote) ? 'row' : null;
+}
+function foundPlain(idx, quote, loose) {
   if (!idx || !idx.n) return false;
   const q = norm(quote);
   if (q.length >= 8 && idx.n.includes(q)) return true; // the quote as it stands
@@ -218,15 +298,30 @@ export function quoteNumbers(quote) {
 }
 // Is the figure inside its quote? Same number; or, for money, the same amount written in another unit (the quote says
 // Rs. 12,05,00,000 where the figure was given in crore); or a total of two or three amounts that are all in the quote.
+// A number printed one digit to a box ("1 0 0 0 0" for 10000, as on the old e-forms) is read as ONE number, but only when the whole run of
+// single digits is that number: "7 0 0 0" is 7000, while "7 0 0 0 1 0" (two boxes of figures run together) is never taken to be 7000 or 70001.
+export function digitRunNumbers(text) {
+  const out = [];
+  const re = /(?<![\d.,])(?:\d\s+){1,11}\d(?![\d.,]|\s+\d(?!\d))/g;
+  let m;
+  const t = String(text == null ? '' : text);
+  while ((m = re.exec(t))) {
+    const digits = m[0].replace(/\s+/g, '');
+    if (!/^0\d/.test(digits)) out.push(parseFloat(digits));
+  }
+  return out.filter((n) => Number.isFinite(n));
+}
 export function valueInQuote(value, quote, unit) {
-  const nums = quoteNumbers(quote);
+  const nums = [...quoteNumbers(quote), ...digitRunNumbers(quote)];
   const v = Math.abs(value);
-  const same = (a, b) => Math.abs(a - b) <= Math.max(1e-9, Math.abs(b) * 1e-9);
+  const same = (a, b) => Math.abs(a - b) <= Math.max(1e-9, Math.abs(b) * 1e-12); // (1.2.9: was 1e-9, which let a ten-digit figure be one off)
   const r2 = (x) => Math.round(x * 100) / 100;
   if (nums.some((n) => same(n, v) || r2(n) === r2(v))) return true;
   if (unit && unit in UNIT_FACTOR && v > 0) {
     const vc = v * UNIT_FACTOR[unit];
-    const tol = Math.max(5e-7, vc * 1e-9);
+    // A figure given in crore may have been rounded to six decimals (about Rs 5), so it keeps a small allowance. A figure given in plain
+    // rupees is exact: one rupee off is another number (1.2.9; before, a figure of 1,84,46,18,141 passed for a quote of 1,84,46,18,140).
+    const tol = unit === 'INR' ? Math.max(1e-9, vc * 1e-11) : Math.max(5e-7, vc * 1e-9);
     for (const f of Object.values(TO_CRORE)) if (nums.some((n) => Math.abs(n * f - vc) <= tol)) return true;
     const big = nums.filter((n) => n >= 1000).slice(0, 8);
     for (const f of Object.values(TO_CRORE)) {
@@ -502,7 +597,7 @@ export function validateAnswer(parsed, { recipe, prep, win }) {
   return { doc, facts, records, notes, flags, rejected };
 }
 
-// Arithmetic checks between numbers of the same period and scope. A mismatch sends them to the inbox.
+// Arithmetic checks between numbers of the same period and scope (standalone statements only). A mismatch sends them to the inbox.
 export function crossCheck(facts) {
   const by = new Map();
   const k = (metric, f) => `${metric}|${f.period}|${f.entity}|${f.scope}`;
@@ -510,6 +605,9 @@ export function crossCheck(facts) {
   const near = (a, b) => Math.abs(a - b) <= Math.max(0.05, Math.abs(b) * 0.002); // rounding only
   const bad = (list, why) => list.forEach((f) => { if (f && f.status === 'verified') { f.status = 'unverified'; f.reason = why; } });
   for (const f of facts) {
+    // A consolidated statement does not add up the simple way (share of associates, minority interest, group adjustments), so only
+    // standalone figures are checked (version 1.2.9; 21 correct consolidated figures were parked by this check).
+    if (/consolidat/i.test(String(f.scope || ''))) continue;
     if (f.metric === 'profit_after_tax') {
       const pbt = by.get(k('profit_before_tax', f)), tax = by.get(k('tax_expense', f));
       if (pbt && tax && !near(pbt.value - tax.value, f.value)) bad([f, pbt, tax], 'arithmetic_mismatch');

@@ -33,7 +33,7 @@ async function buildTree() {
   });
   const mk = (id, name, parent, mime, data, extra = {}) => ({ id, name, parent, mime, data, modified: '2026-01-01T00:00:00Z', ...extra });
   const folder = (id, name, parent) => ({ id, name, parent, mime: FOLDER });
-  const inner2 = makeZip({ 'deep.txt': Buffer.from('Hearing next on 5 November 2026 before the High Court. Case No 55 of 2025 is listed.') });
+  const inner2 = makeZip({ 'deep.txt': Buffer.from('Hearing next on 5 November 2099 before the High Court. Case No 55 of 2025 is listed.') });
   const nodes = [
     folder('F1', 'Financial Information', 'ROOT'),
     folder('F1a', 'Annual report and Audited Report for last 3 years', 'F1'),
@@ -79,7 +79,7 @@ function respond(call) {
   if (n === 'Board minutes.pdf' || n === 'Board minutes') return interactionReply(ans(doc('minutes'), [], [rec('resolution', 'Allotment approval', null, '2026-03-31', 1, 'the Board approves the allotment of 77,90,000 shares at Rs 10 each')]));
   if (/NOTICE_OF_DEMAND|shortcut to notice/.test(n)) return interactionReply(ans(doc('tax_notice_or_order'), [], [rec('tax_proceeding', 'IT appeal AY 2017-18', 'Appeal No 123 of 2024', '2024-06-12', 1, 'Income Tax Appeal No 123 of 2024 before CIT(A) demand Rs 2.5 crore', { amount: 2.5, amount_unit: 'INR_crore', attrs: [{ name: 'authority', value: 'CIT(A)' }] })]));
   if (n === 'inner.pdf') return interactionReply(ans(doc('pleading_or_reply'), [], [rec('tax_proceeding', 'Appeal 123/2024', 'Appeal No 123 of 2024', '2024-06-12', 1, 'Appeal No 123 of 2024 filed on 12 June 2024 against the demand order', { attrs: [{ name: 'stage', value: 'appeal filed' }] })]));
-  if (n === 'deep.txt') return interactionReply(ans(doc('court_order'), [], [rec('litigation', 'Case 55/2025', '55 of 2025', null, 1, 'Hearing next on 5 November 2026 before the High Court. Case No 55 of 2025 is listed.', { attrs: [{ name: 'next_hearing', value: '2026-11-05' }] })], [{ kind: 'deadline', text: 'Hearing on 5 Nov 2026', page: 1, quote: null }]));
+  if (n === 'deep.txt') return interactionReply(ans(doc('court_order'), [], [rec('litigation', 'Case 55/2025', '55 of 2025', null, 1, 'Hearing next on 5 November 2099 before the High Court. Case No 55 of 2025 is listed.', { attrs: [{ name: 'next_hearing', value: '2099-11-05' }] })], [{ kind: 'deadline', text: 'Hearing on 5 Nov 2099', page: 1, quote: null }]));
   if (n === 'scan.png') return interactionReply(ans(doc('legal_notice'), [], [rec('legal_notice', 'Notice on scan', null, null, 1, 'illegible', {})], [], [note('litigation_and_disputes', 'A legal notice is shown in this scanned image.', 1, 'illegible')]));
   return interactionReply(ans(doc('other')));
 }
@@ -788,7 +788,7 @@ test('the inbox list explains each item in words, counts them by reason and by f
     { id: 'a', kind: 'unverified_fact', key: 'revenue_from_operations|FY2025-26|rpel|standalone', value: 120.5, unit: 'INR_crore', reason: 'quote_not_found', source: { fileId: 'f1', path: 'Financial Information/Audited FS.pdf', name: 'Audited FS.pdf', page: 5, quote: 'Revenue from operations, "12,05"' } },
     { id: 'b', kind: 'unverified_fact', key: 'net_worth|2026-03-31|rpel|unspecified', value: 40, unit: 'INR_crore', reason: 'quote_not_found', source: { fileId: 'f1', path: 'Financial Information/Audited FS.pdf', name: 'Audited FS.pdf', page: 9, quote: 'Net worth' } },
     { id: 'c', kind: 'conflict', key: 'total_borrowings|2026-03-31|rpel|standalone', value: 55, unit: 'INR_crore', current: { value: 50 }, reason: 'same-rank sources disagree', source: { fileId: 'f2', path: 'A/B/c.pdf', name: 'c.pdf', page: 2, quote: 'q' } },
-    { id: 'd', kind: 'flag_deadline', value: 'Hearing on 5 Nov 2026', reason: 'deadline', source: { fileId: 'f2', path: 'A/B/c.pdf', name: 'c.pdf' } },
+    { id: 'd', kind: 'flag_deadline', value: 'Hearing on 5 Nov 2099', reason: 'deadline', source: { fileId: 'f2', path: 'A/B/c.pdf', name: 'c.pdf' } },
     { id: 'e', kind: 'unreadable_file', value: 'x', reason: 'roc_form', source: { fileId: 'f3', path: 'A/d.pdf', name: 'd.pdf' } },
   ];
   assert.deepEqual(inboxBreakdown(items)[0], { label: 'Figure not confirmed: quote not found on the page', count: 2 });

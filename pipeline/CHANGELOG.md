@@ -1,5 +1,26 @@
 # Changelog (data room reader)
 
+## 1.2.9 - 2 Nov 2026
+
+Asked for after run 20 (2,180 of 2,218 files analysed, inbox of 1,065 items): keep the inbox for what needs a decision, settle the disagreements between sources, and recover more of the ~340 figures that could not be confirmed. The 15 failed files are left alone by decision. Extract the ZIP over the project root, then run the `ocr` command once (it carries out the one-time repair and the stricter recovery; plain `rebuild` only applies the clean-up rules).
+
+* **A smaller inbox.** The inbox now holds open items only. **Papers that are not the kind of document expected** (576 of the 1,065) go to `reference.csv`; **deadlines that have already passed** go to `notices.csv`, a timeline with the date found; a deadline that is still ahead, or whose date cannot be worked out, stays. Nothing is stored for this split: it is made whenever a list is written, so a deadline moves to the timeline by itself when its date passes.
+* **ID cards raise no red flag.** Aadhaar, PAN, driving licence, passport and voter ID papers are still read, but their red-flag, unreadable, missing-page and other flags are not raised (a faint photo is not a finding about the company). A remark such as "PAN and Aadhaar numbers omitted in compliance with privacy rules" is never a finding in any paper.
+* **Consolidated statements are not "added up".** The check profit after tax = profit before tax - tax and net worth = capital + reserves is made on standalone figures only (21 correct consolidated figures were parked by it). The one-time repair restores them.
+* **Valuation reports of different properties are separate figures.** Three valuations of three plots are not one figure with two disagreements; each is kept with its own file. A company-level figure that disagrees is still a conflict.
+* **Stricter recovery of figures that could not be confirmed (free, no Gemini):** table rows with unit tags (XBRL statements printed as PDF), numbers printed one digit to a box, junk text layers read by OCR, MCA e-form figures confirmed against the form's data layer (exact to the rupee, distinctive numbers only), and quotes found on another page than the one named. See the README for the rules and for what is not covered.
+* **A rupee figure is exact.** A figure given in plain rupees must be the quote's number to the rupee (before, a figure off by up to Rs 5 passed because of the allowance for crore figures rounded to six decimals; that allowance stays for crore figures).
+* **Files:** `reference.csv` and `notices.csv` are written by `manifest` (`--reference-out`, `--notices-out`) and kept in the same download as the register and the inbox. The run summary and `status` show "open items" and what was kept out.
+* Tests: 214 (21 new: dates and periods, the split, ID cards, properties, consolidated checks, digit boxes, table rows, junk layers, the data layer, the one-time repair, three end-to-end recovery runs, and the new files).
+
+## 1.2.8 (schedule change) - 31 Oct 2026
+
+Asked for by Jatin: start times that suit the working day. Only the workflow and the README text changed; no code changed, so the version number stays 1.2.8.
+
+* **Six slots instead of ten.** Four morning slots at 08:17, 09:27, 10:37 and 11:47 IST, then 16:47 and 21:47 IST for confirmation (UTC: 02:47, 03:57, 05:07, 06:17, 11:17, 16:17). The old slots at 10:47, 11:17, 11:47, 12:17, 12:47, 13:17, 13:47, 16:47, 20:47 and 01:47 are gone.
+* **What this means.** Google's quota day starts at 12:30 IST (13:30 IST from 2 Nov). All four morning slots are before it, so they only work when GitHub starts them late (2 to 5 hours, as it often did on 28-31 Oct); a morning slot that GitHub starts on time works on what is left of the previous quota day, or stops after about 30 seconds. If GitHub is on time everywhere, the first full run of the day is the 16:47 slot, and 21:47 is the back-up. A run started by hand with the `run` command is always possible and shares the same day counter.
+* **README:** the slot table, the number of slots (six) and the monthly cost of idle slots (about 180 minutes) are updated; one old line that still said 450 calls a day now says 475.
+
 ## 1.2.8 - 30 Oct 2026
 
 Asked for after run 13 (a full day of 450 calls took 1 h 27 min): use more of Google's free limits. Only the changed files are in this update; extract it over the project root (version 1.2.7 must already be there).

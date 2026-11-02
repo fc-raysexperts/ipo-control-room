@@ -24,6 +24,23 @@ export function docRank(docType) {
 const INBOX_MAX = 5000;
 const SOURCES_MAX = 8;
 
+// ---- version 1.2.9 ----
+// Identity papers (Aadhaar, PAN, driving licence, passport, voter ID) are still read, but they never raise a red flag: a faint photo, or
+// "PAN and Aadhaar numbers were left out" is not a finding about the company.
+const ID_NAME = /\b(aadh?a+r|aadhaar|driving\s*licen[cs]e|passport|voter\s*id|pan\s*card)\b/i;
+const ID_NOISE = new Set(['red_flag', 'other', 'unreadable', 'missing_pages']);
+const PRIVACY_NOTE = /omitted in compliance with privacy|privacy rules/i;
+export function isIdentityDoc(docType, name) { return docType === 'kyc_identity' || ID_NAME.test(String(name || '')); }
+export function skipFlag(g, idDoc) { return (idDoc && ID_NOISE.has(g.kind)) || PRIVACY_NOTE.test(String(g.text || '')); }
+
+// A valuation of ONE property is not the company's figure for that date: three valuation reports of three properties are three
+// figures, never one figure with two disagreements. These figures are kept apart (one entry for each file and number).
+const SUBJECT_METRICS = new Set(['equity_value', 'enterprise_value', 'value_per_share']);
+const PROPERTY_SCOPE = /propert|\bplot\b|\bland\b|building|\bflat\b|apartment|premises|\bshop\b|\boffice\b|warehouse|factory|survey\s*no/i;
+export function factKey(f, src) {
+  return SUBJECT_METRICS.has(f.metric) && PROPERTY_SCOPE.test(String(f.scope || '')) ? `${f.key}|file:${String(src.fileId || '').slice(0, 12)}:${f.value}` : f.key;
+}
+
 // -1 / 0 / 1 comparing two document dates (YYYY, YYYY-MM or YYYY-MM-DD) at the precision both have; 0 = cannot tell.
 export function cmpDate(a, b) {
   a = String(a || ''); b = String(b || '');
@@ -70,9 +87,10 @@ export class Resolver {
       stats.inbox++;
       return stats;
     }
-    const entry = { key: f.key, metric: f.metric, period: f.period, entity: f.entity, scope: f.scope, value: f.value, unit: f.unit, rank, source: { ...src, page: f.page, quote: f.quote }, also: [], history: [], ts: new Date().toISOString() };
-    const cur = this.facts[f.key];
-    if (!cur) { this.facts[f.key] = entry; this.dirty.facts = true; stats.applied++; return stats; }
+    const key = factKey(f, src);
+    const entry = { key, metric: f.metric, period: f.period, entity: f.entity, scope: f.scope, value: f.value, unit: f.unit, rank, source: { ...src, page: f.page, quote: f.quote }, also: [], history: [], ts: new Date().toISOString() };
+    const cur = this.facts[key];
+    if (!cur) { this.facts[key] = entry; this.dirty.facts = true; stats.applied++; return stats; }
     const same = Math.abs(cur.value - f.value) <= Math.max(1e-6, Math.abs(cur.value) * 1e-6);
     // Two audited statements that disagree: the later-dated one is the restated figure and takes over;
     // the earlier number is kept in history. Without usable dates the disagreement goes to the inbox as before.
@@ -85,7 +103,7 @@ export class Resolver {
       if (same) entry.also.push({ ...cur.source, value: cur.value, rank: cur.rank });
       else entry.history = [...entry.history, { value: cur.value, rank: cur.rank, source: cur.source }].slice(-5);
       entry.also = entry.also.slice(0, SOURCES_MAX);
-      this.facts[f.key] = entry; this.dirty.facts = true; stats.applied++;
+      this.facts[key] = entry; this.dirty.facts = true; stats.applied++;
     } else if (rank > cur.rank || same || later < 0) {
       if (later < 0) {
         // an older audited statement with a different number: only history, never a current source
@@ -97,7 +115,7 @@ export class Resolver {
       }
       stats.kept++;
     } else {
-      this._inbox({ kind: 'conflict', key: f.key, value: f.value, unit: f.unit, current: { value: cur.value, source: cur.source }, reason: 'same-rank sources disagree', source: { ...src, page: f.page, quote: f.quote } });
+      this._inbox({ kind: 'conflict', key, value: f.value, unit: f.unit, current: { value: cur.value, source: cur.source }, reason: 'same-rank sources disagree', source: { ...src, page: f.page, quote: f.quote } });
       stats.inbox++;
     }
     return stats;
@@ -208,7 +226,9 @@ export class Resolver {
     }
     for (const rec of result.records) s.records += this.applyRecord(rec, src);
     for (const n of result.notes || []) s.notes += this.applyNote(n, src);
+    const idDoc = isIdentityDoc(result.doc.type, fileCtx.name);
     for (const g of result.flags) {
+      if (skipFlag(g, idDoc)) continue;
       if (g.kind === 'other' && !/deadline|expir|penal|default|overdue|breach/i.test(g.text)) continue; // only worthwhile flags go to the inbox
       this._inbox({ kind: `flag_${g.kind}`, value: g.text, reason: g.kind, source: { ...src, page: g.page, quote: g.quote } });
       s.flags++;

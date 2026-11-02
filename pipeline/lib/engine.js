@@ -10,11 +10,12 @@ import { RECIPES, METRICS, buildSchema } from './recipes.js';
 import { SYSTEM, userText } from './prompt.js';
 import { GeminiError, parseJsonAnswer } from './gemini.js';
 import { DailyCapReached } from './limiter.js';
-import { validateAnswer, mergeResults, valueInQuote, crossCheck, couldBeRelaxed, pageIndex, quoteFoundOnPage, ocrQuoteFound, fixPeriod } from './validate.js';
+import { validateAnswer, mergeResults, valueInQuote, crossCheck, couldBeRelaxed, pageIndex, quoteFoundOnPage, foundVia, ocrQuoteFound, fixPeriod, garbageLayer } from './validate.js';
+import { formLayerLines, layerSupports } from './formlayer.js';
 import { pdfPageTexts, pdfPageCount, hasPdfHeader, unwrapSigned } from './pdf.js';
 import { ocrTools, ocrPdfPages, ocrImage } from './ocr.js';
 import { Resolver } from './resolve.js';
-import { inboxBreakdown } from './inbox.js';
+import { inboxBreakdown, splitInbox } from './inbox.js';
 import { AppError, md5, log, nextPacificReset, istString } from './util.js';
 
 export class FatalError extends Error {}
@@ -422,6 +423,48 @@ export async function recheckPeriods(store, files) {
   return { fixed, parked, requeued: Object.keys(changed).length, restored: waiting, files: touched };
 }
 
+// Version 1.2.9, one time, from the saved results (no Gemini call):
+//   * a consolidated figure that was parked only because it did not "add up" is confirmed again (the add-up check now skips consolidated statements);
+//   * a figure parked as "the number is not inside the quote" is checked again with the digit-box reader ("1 0 0 0 0" is 10000);
+//   * every file that still has parked figures gets its scanned-page check again, because that check now also re-reads quotes on pages with
+//     text, finds table rows with unit tags, reads pages whose text layer is junk by OCR and backs e-form figures with the form's data layer;
+//   * the stored figures, flags and inbox are rebuilt (identity papers raise no flags, valuations of different properties stay apart).
+export async function recheckRules(store, files) {
+  const done = (await store.get('migrated')) || {};
+  if (done.rules1) return { restored: 0, joined: 0, files: 0, again: 0, skipped: true };
+  const retry = !!done.rules1Started; // an earlier attempt stopped half way: its saved results are already corrected, the stored figures may not be
+  if (!retry) await store.set('migrated', { ...done, rules1Started: new Date().toISOString() });
+  const list = Object.values(files).filter((r) => (r.status === 'done' || r.status === 'pending') && !(r.kind === 'zip' || r.kind === 'rar')).sort(cmp);
+  let restored = 0, joined = 0, touched = 0;
+  const changed = {};
+  for (let i = 0; i < list.length; i += 100) {
+    const part = list.slice(i, i + 100);
+    const res = await store.mget(part.map((r) => `res:${r.id}`));
+    for (let j = 0; j < part.length; j++) {
+      const x = res[j], rec = part[j];
+      if (!x || !Array.isArray(x.facts)) continue;
+      let n = 0;
+      for (const f of x.facts) {
+        if (f.status !== 'unverified') continue;
+        if (f.reason === 'arithmetic_mismatch' && /consolidat/i.test(String(f.scope || ''))) { f.status = 'verified'; f.reason = null; restored++; n++; continue; }
+        if (f.reason === 'value_not_in_quote' && typeof f.rawValue === 'number') {
+          const def = METRICS[f.metric];
+          const pure = def && def.kind === 'percent' && /\bpure\b/i.test(String(f.quote || ''));
+          if (valueInQuote(f.rawValue, f.quote, def && def.kind === 'money' ? f.rawUnit : undefined) || (pure && valueInQuote(f.rawValue / 100, f.quote))) { f.status = 'verified'; f.reason = null; joined++; n++; }
+        }
+      }
+      if (n) { crossCheck(x.facts); await store.set(`res:${x.id}`, x); touched++; }
+      const parked = [...x.facts, ...(x.records || []), ...(x.notes || [])].some((it) => it.status === 'unverified' && OCR_REASONS.has(it.reason));
+      if (parked && rec.status === 'done' && (rec.kind === 'pdf' || rec.kind === 'image')) changed[rec.id] = { ...rec, ocrAt: null, ocrTries: 0 };
+    }
+  }
+  await rebuild(store); // always: the flag rules and the property keys of 1.2.9 apply to the stored state, not only to new readings
+  if (Object.keys(changed).length) await store.hset('files', changed);
+  Object.assign(files, changed);
+  await store.set('migrated', { ...((await store.get('migrated')) || {}), rules1: new Date().toISOString(), rules1Restored: restored, rules1Joined: joined, rules1Files: touched, rules1Again: Object.keys(changed).length });
+  return { restored, joined, files: touched, again: Object.keys(changed).length };
+}
+
 // ---------- scanned pages: the free OCR check (version 1.2.5) ----------
 // A figure read from a scanned page cannot be checked against a text layer (there is none), so it used to wait in the inbox.
 // Now the page is read by OCR (tesseract, free, on the GitHub machine, no Gemini call) and the quote is looked for in that text.
@@ -460,13 +503,20 @@ async function ocrOneFile(rec, x, buf, o) {
     n = texts ? texts.length : await pdfPageCount(pdf);
     layer = (p) => (texts && texts[p - 1]) || '';
   }
-  const hasLayer = (p) => layer(p).replace(/\s/g, '').length >= 40;
+  // A page "has a text layer" when it has real text. A layer made by a poor OCR program (version 1.2.9: "Signmul't:, Of Wilnc,s") is junk, and
+  // such a page is read by OCR like a scan.
+  const layerOk = new Map();
+  const hasLayer = (p) => {
+    if (!layerOk.has(p)) { const t = layer(p); layerOk.set(p, t.replace(/\s/g, '').length >= 40 && !garbageLayer(t)); }
+    return layerOk.get(p);
+  };
   const near = (it) => {
     const p = Number.isInteger(it.page) && it.page >= 1 ? Math.min(it.page, n) : 1;
     return [p, p - 1, p + 1].filter((q) => q >= 1 && q <= n);
   };
-  // pages to read: next to an item, with no text layer of their own
-  const work = items.filter((it) => it.reason !== 'quote_not_found' || near(it).some((p) => !hasLayer(p)));
+  // Every parked item is looked at again: the page checks of version 1.2.9 find quotes the older checks missed (table rows with unit
+  // tags), and the form's data layer can back a figure whose quote is not in the page text.
+  const work = items;
   const need = [];
   for (const it of work) for (const p of near(it)) if (!hasLayer(p) && !need.includes(p)) need.push(p);
   const todo = need.slice(0, OCR_MAX_PAGES);
@@ -484,12 +534,15 @@ async function ocrOneFile(rec, x, buf, o) {
   const idx = new Map();
   const index = (p, raw) => { if (!idx.has(p)) idx.set(p, pageIndex(raw)); return idx.get(p); };
   let changed = false;
+  let layerLines; // the data layer of an e-form, read once and only when a figure needs it
+  const dataLayer = async () => (layerLines ||= (rec.kind === 'pdf' && pdf ? await formLayerLines(pdf) : []));
   for (const it of work) {
     let found = null, sawOcr = false, sawOcrText = false, sawLayer = false, unread = false;
     for (const p of near(it)) {
       if (hasLayer(p)) {
         sawLayer = true;
-        if (!found && quoteFoundOnPage(index(p, layer(p)), it.quote, true)) found = { page: p, ocr: false };
+        const via = !found && foundVia(index(p, layer(p)), it.quote);
+        if (via) found = { page: p, ocr: false, via: via === 'row' ? 'row' : null };
       } else if (texts.has(p)) {
         sawOcr = true;
         const t = texts.get(p);
@@ -497,9 +550,23 @@ async function ocrOneFile(rec, x, buf, o) {
         if (!found && ocrQuoteFound(index(`o${p}`, t), it.quote)) found = { page: p, ocr: true };
       } else unread = true;
     }
+    // the quote is on another page than the one Gemini named (a page of a text document, not a scan)
+    if (!found && !unread && it.reason === 'quote_not_found' && n <= 80) {
+      for (let p = 1; p <= n && !found; p++) {
+        if (near(it).includes(p) || !hasLayer(p)) continue;
+        const via = foundVia(index(p, layer(p)), it.quote);
+        if (via) found = { page: p, ocr: false, via: via === 'row' ? 'row' : null };
+      }
+    }
+    // an e-form: the figure is backed by the form's own data layer
+    if (!found && !unread && it.kind === 'fact' && (it.reason === 'quote_not_found' || it.reason === 'no_text_layer')) {
+      const line = layerSupports(it, await dataLayer());
+      if (line) found = { page: it.page, ocr: false, via: 'data layer', field: String(line).split(':')[0].slice(0, 80) };
+    }
     if (found) {
       it.page = found.page; it.status = 'verified'; it.reason = null;
-      if (found.ocr) it.via = 'ocr';
+      if (found.ocr) it.via = 'ocr'; else if (found.via) it.via = found.via;
+      if (found.field) it.layerField = found.field;
       if (it.kind === 'fact') {
         const def = METRICS[it.metric];
         const pure = def && def.kind === 'percent' && /\bpure\b/i.test(String(it.quote || ''));
@@ -611,6 +678,14 @@ export async function runQueue(ctx) {
       if (pc.fixed || pc.parked || pc.requeued || pc.restored) note(`Checked saved figures for the financial year (version 1.2.7): ${pc.fixed} year(s) corrected from the document, ${pc.parked} figure(s) parked, ${pc.requeued} file(s) put back in the queue; the saved figures of ${pc.restored} file(s) waiting to be read again are back in the store.`);
     } catch (e) {
       log(`WARNING: the one-time check of saved figures (version 1.2.7) failed (${String(e.message || e).slice(0, 200)}); it will be tried again at the next run.`);
+    }
+  }
+  if (!ctx.resolver) {
+    try {
+      const rl = await recheckRules(store, files);
+      if (rl.restored || rl.joined || rl.again) note(`Applied the rules of version 1.2.9 to the saved results: ${rl.restored} consolidated figure(s) no longer parked for adding up, ${rl.joined} figure(s) confirmed with the digit-box reader; ${rl.again} file(s) with parked figures get the scanned-page check again.`);
+    } catch (e) {
+      log(`WARNING: the one-time check of saved figures (version 1.2.9) failed (${String(e.message || e).slice(0, 200)}); it will be tried again at the next run.`);
     }
   }
   const requeued = await requeueFormFiles(store, files);
@@ -895,6 +970,7 @@ export async function runQueue(ctx) {
   const baseRec = await store.get('baseline');
   if (baseRec && !baseRec.doneAt && baselineInfo.pending === 0 && baselineInfo.done > 0) await store.set('baseline', { ...baseRec, doneAt: new Date().toISOString() });
   const pendingCalls = pending.reduce((a, r) => a + (r.nWindows || 1), 0);
+  const split = splitInbox(resolver.inbox);
   const summary = {
     ts: new Date().toISOString(), stopReason: stopReason || (stats.deferred ? 'rest of the queue waits for tomorrow\'s quota' : 'queue finished'),
     callsThisRun: limiter.used - stats.callsBefore, callsToday: limiter.used, dailyCap: cfg.dailyCap,
@@ -904,7 +980,7 @@ export async function runQueue(ctx) {
     pendingByBatch: pending.reduce((m, r) => ((m[batchOf(r)] = (m[batchOf(r)] || 0) + 1), m), {}),
     pendingCalls, daysLeft: Math.ceil(pendingCalls / Math.max(1, cfg.dailyCap)),
     pace: limiter.stats ? { ...limiter.stats(), rpm: cfg.rpm, tokenBudget: limiter.tokenBudget } : null,
-    factsStored: Object.keys(resolver.facts).length, inbox: resolver.inbox.length, inboxByReason: inboxBreakdown(resolver.inbox).slice(0, 12), notesStored: Object.keys(resolver.notes).length,
+    factsStored: Object.keys(resolver.facts).length, inbox: split.open.length, inboxByReason: inboxBreakdown(split.open).slice(0, 12), referenceItems: split.reference.length, noticeItems: split.notices.length, notesStored: Object.keys(resolver.notes).length,
     recordsStored: Object.values(resolver.records).reduce((a, m) => a + Object.keys(m).length, 0),
     partial: stats.partial, failures: stats.failures.slice(0, 50), nextQuotaReset: istString(nextPacificReset(now())),
     ocr, repairs,

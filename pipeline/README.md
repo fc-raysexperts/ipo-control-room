@@ -8,11 +8,11 @@ It never touches the website. The website (Vercel) ignores this folder (`.vercel
 
 | When (IST) | What |
 |---|---|
-| 10:47, 11:17, 11:47, 12:17, 12:47, 13:17 | Early slots, meant to be late. GitHub treats start times as best effort, and on 28-29 October it started the slots between 3.5 and 7 hours late. A slot at 10:47 that GitHub starts 3 to 4 hours late is a run in the afternoon, on the fresh quota day. A slot that GitHub does start on time, before Google's reset, or that finds the day's calls already used, stops by itself after about 30 seconds (about 1 billed minute) and does no harm. |
-| 13:47 | The first slot that is always after Google's reset. GitHub starts the job. It lists the Drive folder (no Gemini), queues new or changed files, then sends files to Gemini one at a time, at most 11 new calls a minute (and at most 4 running at the same time), until 475 calls are used. At the end it checks the scanned pages with free OCR (see below). |
-| 16:47, 20:47 and 01:47 (next night) | Backup starts of the same job. A backup start uses only what is left of the same quota day. Only one run works at a time; when several slots arrive together, one runs, one waits, and the others show as *cancelled* on the Actions page, which is normal. Each run page shows, under *How this run was started*, when GitHub actually started it. |
+| 08:17, 09:27, 10:37, 11:47 | Morning slots, meant to be late. GitHub treats start times as best effort, and on 28-29 October it started the slots between 3.5 and 7 hours late. A slot that GitHub starts 2 to 5 hours late is a run after Google's reset, on the fresh quota day. A slot that GitHub does start on time, before the reset, works only on what is left of the previous quota day and stops by itself after about 30 seconds (about 1 billed minute) when that is used up. It does no harm. |
+| 16:47 | The first slot that is always after Google's reset. GitHub starts the job. It lists the Drive folder (no Gemini), queues new or changed files, then sends files to Gemini one at a time, at most 11 new calls a minute (and at most 4 running at the same time), until 475 calls are used. At the end it checks the scanned pages with free OCR (see below). |
+| 21:47 | Confirmation start of the same job. It uses only what is left of the same quota day. Only one run works at a time; when several slots arrive together, one runs, one waits, and the others show as *cancelled* on the Actions page, which is normal. Each run page shows, under *How this run was started*, when GitHub actually started it. |
 
-Google's free quota day ends at midnight Pacific time (12:30 IST in summer, 13:30 IST in winter). The first run is scheduled after that, so every day starts with a fresh allowance.
+Google's free quota day ends at midnight Pacific time (12:30 IST in summer, 13:30 IST in winter). The 16:47 slot is always after that, and the morning slots usually start late enough to be after it too, so every day starts with a fresh allowance.
 
 About 2,000 files need roughly 2,000 to 2,400 calls (a few long PDFs take several calls each), so the first full read takes **about 5 days**. After that a normal day only reads files that are new or changed, and finishes in minutes.
 
@@ -35,11 +35,18 @@ After every run the job writes `file-register.csv`: one row per file in the Driv
 
 Next to it the job writes `inbox.csv`: every figure or file it could not settle by itself, with the reason in plain words (quote not found on the page, scanned page, two equal sources disagree, flagged by Gemini ...), the figure, period, company, value, the quote and the file. The register shows how many inbox items each file has.
 
-Where to find them: *Actions > Data room ingest >* the latest run *> Artifacts > file-register* (a ZIP with both files). Open it in Excel. It is kept for 30 days per run, so each day's run shows how far the reading had got that day. The run summary also lists how many files were analysed on each day.
+Since version 1.2.9 the inbox only holds what still needs a decision. Two kinds of item are kept out of it, each in a file of its own:
+
+* `reference.csv`: papers that are "not the kind of document the folder expects" (a brochure in the financial folder, a letter of another kind ...). They were read, their figures are stored, and nothing is wrong with them; they are listed with the folder, the file and what the file is.
+* `notices.csv`: deadlines that have already passed, as a timeline, earliest first, with the date found (a date written in the text, or "within N days / weeks / months" counted from the date in the text or from the end of the document's date). A deadline is only moved here when it is surely past; one whose date cannot be worked out, or that is still ahead, stays in the inbox. Nothing is stored for this: when the date passes, the item moves by itself at the next run or `manifest`.
+
+Also from 1.2.9: identity papers (Aadhaar, PAN, driving licence, passport, voter ID) are still read but never raise a red flag, a remark such as "numbers omitted in compliance with privacy rules" is not a finding, a consolidated statement is not "added up" (only standalone figures are checked: profit after tax = profit before tax - tax, net worth = capital + reserves), and valuation reports of different properties are separate figures, never a disagreement between sources.
+
+Where to find them: *Actions > Data room ingest >* the latest run *> Artifacts > file-register* (a ZIP with all four files). Open it in Excel. It is kept for 30 days per run, so each day's run shows how far the reading had got that day. The run summary also lists how many files were analysed on each day.
 
 ## Starting a day by hand (only a safety net)
 
-Nothing needs this; the ten slots start the job by themselves (if GitHub starts them late, the other slots or the late run itself still cover the day). If you want to start a day yourself, for example because a run was missed: *Actions > Data room ingest > Run workflow*, command `run`, leave the two boxes empty, press the green button. It uses the same day counter as the scheduled runs, so a manual run plus a scheduled run can never use more than 450 calls in one Google quota day. Optional boxes: *limit* (stop after this many files) and *only* (only files whose folder path or name contains this text).
+Nothing needs this; the six slots start the job by themselves (if GitHub starts them late, the other slots or the late run itself still cover the day). If you want to start a day yourself, for example because a run was missed: *Actions > Data room ingest > Run workflow*, command `run`, leave the two boxes empty, press the green button. It uses the same day counter as the scheduled runs, so a manual run plus a scheduled run can never use more than 475 calls in one Google quota day. Optional boxes: *limit* (stop after this many files) and *only* (only files whose folder path or name contains this text).
 
 ## One-time setup (about 30 minutes)
 
@@ -66,7 +73,7 @@ If the dashboard repository is not the one where you put this folder, the files 
 ## Reading the result
 
 * **Each run** shows a summary on its Actions page: calls used today, files done, waiting, failed, skipped, how many days are left, which files were only read in part, and which failed.
-* **Commands** (Actions > Run workflow): `run` (normal), `ocr` (only the free scanned-page check, no Gemini calls, about 15-25 minutes), `doctor` (check connections), `status` (where things stand, no Gemini), `discover` (list Drive only), `retry` (put non-permanent failures back), `rebuild` (re-apply saved results with the current rules, no Gemini), `manifest` (only rewrite the file register and the inbox list; `status` also does this).
+* **Commands** (Actions > Run workflow): `run` (normal), `ocr` (only the free scanned-page check, no Gemini calls, about 15-25 minutes), `doctor` (check connections), `status` (where things stand, no Gemini), `discover` (list Drive only), `retry` (put non-permanent failures back), `rebuild` (re-apply saved results with the current rules, no Gemini), `manifest` (only rewrite the file register and the inbox, reference and notices lists; `status` also does this).
 * **Database** (Upstash keys, all start with `rpel:`):
 
   | Key | Content |
@@ -123,6 +130,16 @@ A scanned page has no text to check Gemini's quote against, so before version 1.
 3. looks for the quote in that text. OCR slips now and then, so the check is a little looser for letters (a word with one wrong letter still counts, and most words of the quote must be there) but **never for numbers**: every number of the quote must be on the page, whole, or the item stays parked;
 4. confirms what it finds (the item is marked *confirmed by OCR*, and a confirmed figure is stored like any other) and leaves the rest in the inbox with a clearer reason: *scanned page: the quote was not found in the text read from the page* or *scanned page that could not be read by OCR*. Those are the ones to look at by eye.
 
+**Stricter recovery of figures that could not be confirmed (version 1.2.9, still free, no Gemini call).** The same phase now also looks again at every parked figure with five more checks, none of which loosens the rule that a number must be whole and exact:
+
+1. **Table rows with unit tags.** XBRL statements printed as PDF put a tag between the label and every number (`Par value per share [INR/shares] 10 [INR/shares] 10`). A quote that drops the tags is found when its label words stand one after the other and every number of the quote is a cell of that row. A one-word label, a different number, or one digit off is not found.
+2. **Numbers printed one digit to a box** (`7 0 0 0`). A whole run of single digits is read as one number; a run that could be two boxes run together (`7 0 0 0 1 0`) is never taken to be 7,000.
+3. **Junk text layers.** A scanned page that carries a poor machine-made "text layer" is treated like a scan and read by OCR.
+4. **The data layer of MCA e-forms.** A figure whose quote is not in the page text is confirmed against the form's hidden filled-in data (and the XBRL attached to an AOC-4) when the quote shows the number, the form holds exactly that number (to the rupee), and the number is distinctive (five digits or more, or a field whose name fits). A number that differs from the form by even one digit stays in the inbox.
+5. **Other pages.** If the quote is on another page than the one Gemini named, it is found there (files up to 80 pages).
+
+What is not covered: bare numbers in spreadsheet cells and RTF files. A row-level match shows that the number is in the row, not which column (period) it belongs to.
+
 Each file is checked once (it is checked again only when Gemini reads it again). The check uses at most 25 minutes at the end of a run and carries on at the next run. The file register's *Remark* column says how many items of a file were confirmed. The two OCR programs are not on the GitHub machine; the job installs them itself the first time they are needed (about half a minute, `sudo apt-get`), so a run with nothing to check installs nothing. Settings (GitHub variables, all optional): `OCR_CHECK=off` switches it off, `OCR_MINUTES` (default 25), `OCR_DPI` (default 300, the sharpness of the page picture). OCR cannot read handwriting or very faint scans well; those items stay in the inbox.
 
 Source order for a number stated more than once: 1 Zoho Books, 2 audited accounts, 3 other official papers, 4 other live site or database, 5 earlier-provided papers. The highest source is shown once; the others are kept quietly as "also stated in". Two sources of the same rank that disagree go to the inbox and change nothing, with one exception: if both are **audited accounts** for the same company, period and scope and the later-dated one gives a different number, the later one is taken as the restated figure and the earlier number is kept in the figure's history. The rank comes from what the document *is* (as read by Gemini), not from the folder it sits in; the folder only chooses which questions are asked and in which order files are read. (Zoho Books itself is added by its own daily job, not by this folder.)
@@ -139,7 +156,7 @@ Source order for a number stated more than once: 1 Zoho Books, 2 audited account
 * A file that needs several calls is started only if all of them fit in what is left today; otherwise a smaller file goes first and the big one waits for tomorrow.
 * If Google itself says the day's quota is used, the run stops cleanly and the file stays queued.
 * Failed calls may also count against Google's quota, so the cap leaves 25 calls of headroom.
-* GitHub Actions: a private repository has 2,000 free minutes a month. A full day of calls takes about 60 to 85 minutes (11 calls a minute is the pace limit, but the token limit and the number of calls running at once usually set the real speed), so the first five days use roughly 250 to 450 minutes; later days take a few minutes. The scanned-page check adds up to 25 minutes on the days it has work. Each of the ten daily slots that has nothing to do costs about 1 minute (at most about 300 a month).
+* GitHub Actions: a private repository has 2,000 free minutes a month. A full day of calls takes about 60 to 85 minutes (11 calls a minute is the pace limit, but the token limit and the number of calls running at once usually set the real speed), so the first five days use roughly 250 to 450 minutes; later days take a few minutes. The scanned-page check adds up to 25 minutes on the days it has work. Each of the six daily slots that has nothing to do costs about 1 minute (at most about 180 a month).
 * Upstash free tier: 500,000 commands a month. The first full read uses roughly 10,000 to 15,000 (about 4 per file plus 1 per call).
 * Free-tier Gemini requests may be used by Google to improve its products; this was accepted for this data room.
 
