@@ -4,7 +4,8 @@
    Until that file exists, or when it cannot be loaded, this file does nothing and every tab shows what it showed before.
 
    What it adds
-   - the Data room tab: figures by company and year, written details by DRHP chapter, and the registers (loans, guarantees, approvals ...)
+   - the Data room tab (layout redone in v18): three parts chosen with the tiles. Figures by company and year; written details by DRHP chapter, grouped under
+     the paper they came from; the registers (loans, guarantees, approvals ...) as cards. Nothing is dropped: everything in the data file can be reached.
    - live file counts on Drive sync, Checklist status and Start here (the saved snapshot of 23 Oct is used only when there is no feed)
    - "found in the data room" hints on the Documents and data tab, and a button that ticks the items that were found
    - a few figures on the Figures tab, when the data room holds a better source than the page (see LV_FIG_MAP)
@@ -12,7 +13,7 @@
      NOTHING of that is shown in any other view. */
 
 var LIVEDR = (window.LIVE_DATA && window.LIVE_DATA.f === 1) ? window.LIVE_DATA : null;
-var LVS = {ent: null, q: ""};
+var LVS = {sub: "fig", ent: null, years: false, q: "", topic: 0, papers: 8, flat: 40, rq: "", reg: 0, rn: 12};
 
 function lvOn(){ return !!LIVEDR; }
 function lvWhen(iso){
@@ -27,15 +28,6 @@ function lvDay(s){
   if (p.length < 3) return String(s);
   var d = new Date(+p[0], +p[1] - 1, +p[2]);
   return isNaN(d.getTime()) ? String(s) : d.toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"});
-}
-function lvNum(v, unit){
-  if (typeof v !== "number") return esc(String(v));
-  var a = Math.abs(v);
-  if (unit === "cr") return figFmt(v, a >= 1 ? 2 : (a >= 0.01 ? 4 : 6)).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
-  if (unit === "%") return String(Math.round(v * 100) / 100) + "%";
-  if (unit === "rs") return "₹" + figFmt(v, v % 1 ? 2 : 0);
-  if (unit === "#") return figFmt(v, 0);
-  return figFmt(v, v % 1 ? 2 : 0);
 }
 function lvSrc(i, page){
   var n = LIVEDR.nm[i] || "";
@@ -147,7 +139,29 @@ document.addEventListener("click", function(e){
   }
 });
 
-/* ---------- the Data room tab ---------- */
+/* ---------- the Data room tab ----------
+   Three sub-tabs (Figures, Written details, Registers) chosen with the tiles at the top, so only one part is on the page at a time.
+   Written details and Registers: the list of chapters (or register types) on the left, the content of the chosen one on the right.
+   Written details are grouped under the paper they were read from; register entries are cards. Nothing is dropped: everything the
+   data file holds is reachable, 8 papers or 12 cards at a time. */
+var LV_FIG_GROUPS = [
+  ["Profit and loss", ["revenue_from_operations", "other_income", "total_income", "total_expenses", "cost_of_materials_consumed", "employee_benefit_expense", "other_expenses", "ebitda", "depreciation_amortisation", "finance_costs", "profit_before_tax", "tax_expense", "profit_after_tax", "eps_basic", "eps_diluted"]],
+  ["Equity and liabilities", ["share_capital", "reserves_and_surplus", "net_worth", "long_term_borrowings", "short_term_borrowings", "total_borrowings", "trade_payables", "current_liabilities"]],
+  ["Assets", ["fixed_assets_net", "capital_work_in_progress", "inventories", "trade_receivables", "cash_and_bank_balances", "current_assets", "total_assets"]],
+  ["Cash flow", ["cash_flow_operations", "cash_flow_investing", "cash_flow_financing"]],
+  ["Share capital", ["authorised_share_capital", "paid_up_share_capital", "shares_outstanding", "face_value_per_share", "issue_price_per_share", "shares_held", "holding_percent"]],
+  ["Business", ["order_book_value", "installed_capacity_mw", "employee_count", "bank_guarantees_outstanding", "contingent_liabilities_total"]],
+  ["Valuation", ["equity_value", "enterprise_value", "value_per_share"]],
+  ["Loans and facilities", ["sanctioned_limit", "outstanding_amount", "interest_rate_percent"]]
+];
+function lvAttr(t){ return esc(t).replace(/"/g, "&quot;"); }
+function lvEl(id){ return document.getElementById(id); }
+function lvShort(e){ return String(e).replace(/\bPrivate Limited\b/i, "Pvt Ltd").replace(/\bLimited\b/i, "Ltd"); }
+function lvFigGroupOf(mid){
+  var i;
+  for (i = 0; i < LV_FIG_GROUPS.length; i++) if (LV_FIG_GROUPS[i][1].indexOf(mid) > -1) return i;
+  return LV_FIG_GROUPS.length;
+}
 function lvPeriodCol(p){
   var m;
   if (/^FY\d{4}-\d{2}$/.test(p)) return p;
@@ -164,125 +178,241 @@ function lvGroups(){
   return g;
 }
 function lvGroupLabel(g){
-  var e = LIVEDR.ent[g.ei] || "(company not named)";
-  return e + " · " + (g.cls === "other" ? "loans, holdings and other figures" : g.cls);
+  var e = lvShort(LIVEDR.ent[g.ei] || "(company not named)");
+  return e + " · " + (g.cls === "other" ? "loans, holdings and other" : g.cls);
 }
 function lvDefaultGroup(groups){
-  var best = null, k, g;
+  var best = null, k, g, score;
   for (k in groups) {
     g = groups[k];
-    var score = g.rows.length + (/rays power experts/i.test(LIVEDR.ent[g.ei] || "") ? (g.cls === "standalone" ? 100000 : 0) : 0);
+    score = g.rows.length + (/rays power experts/i.test(LIVEDR.ent[g.ei] || "") && g.cls === "standalone" ? 100000 : 0);
     if (!best || score > best.score) best = {k: k, score: score};
   }
   return best ? best.k : null;
 }
+/* the same shape for every figure: 2 decimals for money (4 for very small amounts so nothing reads as 0.00), the exact value on hover */
+function lvFmt(v, unit){
+  if (typeof v !== "number") return esc(String(v));
+  var a = Math.abs(v), t;
+  if (unit === "cr") t = figFmt(v, a >= 0.1 || a === 0 ? 2 : 4);
+  else if (unit === "%") t = String(Math.round(a * 100) / 100) + "%";
+  else if (unit === "rs") t = "₹" + figFmt(v, a % 1 ? 2 : 0);
+  else if (unit === "#") t = figFmt(v, 0);
+  else t = figFmt(v, a % 1 ? 2 : 0);
+  return v < 0 ? "−" + t.replace(/^-/, "") : t.replace(/^-/, "");
+}
+function lvNum(v, unit){ return lvFmt(v, unit); }
+function lvExact(v, unit){ return typeof v === "number" ? String(v) + (unit === "cr" ? " crore" : unit === "%" ? " %" : "") : String(v); }
 function lvFigCell(r){
-  return '<td class="figv" title="' + esc(LIVEDR.rankWords[r[6]] + " · " + lvSrc(r[7], r[8])) + '">' + lvNum(r[4], r[5]) + '</td>';
+  var tip = "Exact value: " + lvExact(r[4], r[5]) + "\n" + LIVEDR.rankWords[r[6]] + " · " + lvSrc(r[7], r[8]);
+  return '<td class="figv' + (r[6] >= 4 ? ' lo' : '') + (r[4] < 0 ? ' neg' : '') + '" title="' + lvAttr(tip) + '">' + lvFmt(r[4], r[5]) + '</td>';
+}
+function lvChips(keys, groups){
+  var top = keys.slice(0, 6), rest = keys.slice(6), h = '<div class="lvchips" role="group" aria-label="Company and basis">';
+  if (rest.indexOf(LVS.ent) > -1) top.push(LVS.ent);
+  top.forEach(function(k){
+    h += '<button class="lvchip' + (k === LVS.ent ? ' on' : '') + '" data-lvent="' + lvAttr(k) + '">' + esc(lvGroupLabel(groups[k])) + ' <span>' + groups[k].rows.length + '</span></button>';
+  });
+  rest = rest.filter(function(k){ return top.indexOf(k) < 0; });
+  if (rest.length) {
+    h += '<select id="lvent" class="csel" aria-label="More companies"><option value="">More companies…</option>' + rest.map(function(k){
+      return '<option value="' + lvAttr(k) + '">' + esc(lvGroupLabel(groups[k])) + ' (' + groups[k].rows.length + ')</option>';
+    }).join("") + '</select>';
+  }
+  return h + '</div>';
 }
 function lvFigures(){
   var groups = lvGroups(), keys = Object.keys(groups);
   if (!keys.length) return '<p class="mini">No figures have been stored yet.</p>';
   keys.sort(function(a, b){ return groups[b].rows.length - groups[a].rows.length; });
   if (!LVS.ent || !groups[LVS.ent]) LVS.ent = lvDefaultGroup(groups);
-  var g = groups[LVS.ent], cols = {}, rowMap = {}, rowOrder = [], other = [], h;
+  var g = groups[LVS.ent], cols = {}, rowMap = {}, other = [], h = lvChips(keys, groups);
   g.rows.forEach(function(r){
     var col = lvPeriodCol(r[1]);
     if (!col) { other.push(r); return; }
     cols[col] = true;
     var rk = r[0] + "|" + (g.cls === "other" ? r[3] : "");
-    if (!rowMap[rk]) { rowMap[rk] = {mi: r[0], scope: g.cls === "other" ? r[3] : "", cells: {}}; rowOrder.push(rk); }
+    if (!rowMap[rk]) rowMap[rk] = {mi: r[0], scope: g.cls === "other" ? r[3] : "", cells: {}};
     if (!rowMap[rk].cells[col] || r[1].indexOf("FY") === 0) rowMap[rk].cells[col] = r;
   });
-  var colList = Object.keys(cols).sort().reverse().slice(0, 12);
-  h = '<div class="tools"><label class="lvsel">Company and basis <select id="lvent" class="csel">' + keys.map(function(k){
-    return '<option value="' + esc(k) + '"' + (k === LVS.ent ? " selected" : "") + '>' + esc(lvGroupLabel(groups[k])) + ' (' + groups[k].rows.length + ')</option>';
-  }).join("") + '</select></label></div>';
-  if (rowOrder.length) {
-    h += '<div class="box tw"><table class="lvt"><tr><th>Figure</th>' + colList.map(function(c){ return '<th>' + esc(c) + '</th>'; }).join("") + '</tr>';
-    rowOrder.sort(function(a, b){ var x = rowMap[a], y = rowMap[b]; return (x.mi - y.mi) || (x.scope < y.scope ? -1 : x.scope > y.scope ? 1 : 0); });
-    rowOrder.forEach(function(rk){
-      var row = rowMap[rk], name = LIVEDR.metrics[row.mi][1] + (row.scope && row.scope !== "unspecified" ? " — " + lvTitleCase(row.scope) : "");
-      h += '<tr><td><b>' + esc(name) + '</b></td>' + colList.map(function(c){ return row.cells[c] ? lvFigCell(row.cells[c]) : '<td class="mini">·</td>'; }).join("") + '</tr>';
+  var allCols = Object.keys(cols).sort().reverse(), colList = allCols.slice(0, LVS.years ? 12 : 6), perGroup = {}, rows = 0;
+  Object.keys(rowMap).forEach(function(rk){
+    var row = rowMap[rk];
+    if (!colList.some(function(c){ return row.cells[c]; })) return;
+    var gi = lvFigGroupOf(LIVEDR.metrics[row.mi][0]);
+    (perGroup[gi] || (perGroup[gi] = [])).push(row); rows++;
+  });
+  if (rows) {
+    h += '<div class="box tw lvfigbox"><table class="lvt lvfig"><thead><tr><th>Figure, ₹ crore unless stated</th>' + colList.map(function(c){ return '<th>' + esc(c) + '</th>'; }).join("") + '</tr></thead><tbody>';
+    Object.keys(perGroup).map(Number).sort(function(a, b){ return a - b; }).forEach(function(gi){
+      h += '<tr class="lvg"><th colspan="' + (colList.length + 1) + '">' + esc(gi < LV_FIG_GROUPS.length ? LV_FIG_GROUPS[gi][0] : "Other figures") + '</th></tr>';
+      perGroup[gi].sort(function(a, b){ return (a.mi - b.mi) || (a.scope < b.scope ? -1 : a.scope > b.scope ? 1 : 0); }).forEach(function(row){
+        var name = LIVEDR.metrics[row.mi][1] + (row.scope && row.scope !== "unspecified" ? " — " + lvTitleCase(row.scope) : "");
+        h += '<tr><th scope="row">' + esc(name) + '</th>' + colList.map(function(c){ return row.cells[c] ? lvFigCell(row.cells[c]) : '<td class="nil">–</td>'; }).join("") + '</tr>';
+      });
     });
-    h += '</table></div>';
-  }
+    h += '</tbody></table></div>';
+    if (allCols.length > 6) h += '<p class="lvyears"><button class="btn alt" data-lvyears="1">' + (LVS.years ? 'Show the latest 6 years only' : 'Show all ' + Math.min(allCols.length, 12) + ' years') + '</button></p>';
+  } else if (!other.length) h += '<p class="mini">No figures with a financial year for this company.</p>';
   if (other.length) {
     other.sort(function(a, b){ return a[1] < b[1] ? 1 : a[1] > b[1] ? -1 : (a[0] - b[0]); });
     var lim = 400;
-    h += '<details class="lvd"><summary>Figures stated for a single date (' + other.length + ')</summary><div class="tw"><table class="lvt"><tr><th>Figure</th><th>Date</th><th>Value</th></tr>' +
+    h += '<details class="lvd"><summary>Figures stated for a single date <span class="pill">' + other.length + '</span></summary><div class="tw"><table class="lvt"><thead><tr><th>Figure</th><th>Date</th><th>Value</th></tr></thead><tbody>' +
       other.slice(0, lim).map(function(r){
         var nm = LIVEDR.metrics[r[0]][1] + (g.cls === "other" && r[3] && r[3] !== "unspecified" ? " — " + lvTitleCase(r[3]) : "");
-        return '<tr><td>' + esc(nm) + '</td><td>' + esc(/^\d{4}-\d{2}-\d{2}$/.test(r[1]) ? lvDay(r[1]) : r[1]) + '</td>' + lvFigCell(r) + '</tr>';
-      }).join("") + '</table></div>' +
+        return '<tr><th scope="row">' + esc(nm) + '</th><td>' + esc(/^\d{4}-\d{2}-\d{2}$/.test(r[1]) ? lvDay(r[1]) : r[1]) + '</td>' + lvFigCell(r) + '</tr>';
+      }).join("") + '</tbody></table></div>' +
       (other.length > lim ? '<p class="mini">The first ' + lim + ' of ' + other.length + ' are listed here.</p>' : "") + '</details>';
   }
-  return h + '<p class="mini">Money in ₹ crore, shares in numbers, rates in % a year. Each figure is shown once, from the best source: Zoho Books, then audited accounts, then other official papers, then live sites, then papers provided earlier. Hover over a figure to see the paper and page.</p>';
+  return h + '<p class="mini lvfoot">Each figure is shown once, from the best source: Zoho Books, then audited accounts, then other official papers, then live sites, then papers provided earlier. Hover over a figure for its exact value, paper and page. Figures in lighter type come from live sites or papers provided earlier.</p>';
 }
-function lvTopics(){
-  if (!LIVEDR.topics.length) return '<p class="mini">No written details have been stored yet.</p>';
-  return '<div class="tools"><input type="search" id="lvq" placeholder="Search the written details" aria-label="Search the written details" value="' + esc(LVS.q) + '"></div>' +
-    '<div id="lvres">' + lvTopicBody() + '</div>';
+
+/* ---- search helpers ---- */
+function lvWords(q){ return String(q || "").toLowerCase().split(/\s+/).filter(function(w){ return w.length > 1; }); }
+function lvHas(hay, words){ var i; hay = hay.toLowerCase(); for (i = 0; i < words.length; i++) if (hay.indexOf(words[i]) < 0) return false; return true; }
+function lvHl(text, words){
+  var out = esc(text), ws = words.filter(function(w){ return !/^(amp|lt|gt|quot)$/.test(w); });
+  if (!ws.length) return out;
+  try { return out.replace(new RegExp("(" + ws.map(function(w){ return esc(w).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }).join("|") + ")", "gi"), "<mark>$1</mark>"); }
+  catch (e) { return out; }
 }
-function lvNoteHtml(n){
-  return '<li>' + esc(n[0]) + '<small>' + esc(lvSrc(n[1], n[2])) + (n[3] > 1 ? ' · stated in ' + n[3] + ' papers' : '') + '</small></li>';
-}
-function lvTopicBody(){
-  var q = LVS.q.trim().toLowerCase(), h = "";
-  if (q.length >= 2) {
-    var hits = [];
-    LIVEDR.topics.forEach(function(t){ t[4].forEach(function(n){ if (n[0].toLowerCase().indexOf(q) > -1 || (LIVEDR.nm[n[1]] || "").toLowerCase().indexOf(q) > -1) hits.push([t[1], n]); }); });
-    h = '<p class="mini">' + hits.length + (hits.length === 1 ? " match" : " matches") + (hits.length > 60 ? ", the first 60 are shown" : "") + '.</p><ul class="lvl">' +
-      hits.slice(0, 60).map(function(x){ return '<li><span class="pill">' + esc(x[0]) + '</span> ' + esc(x[1][0]) + '<small>' + esc(lvSrc(x[1][1], x[1][2])) + '</small></li>'; }).join("") + '</ul>';
-    return h;
-  }
+function lvNoteMatches(n, words){ return !words.length || lvHas(n[0] + " " + (LIVEDR.nm[n[1]] || ""), words); }
+
+/* ---- Written details ---- */
+function lvTxtCounts(){
+  var words = lvWords(LVS.q), c = [], all = 0;
   LIVEDR.topics.forEach(function(t, i){
-    h += '<details class="lvd" data-lvt="' + i + '"><summary>' + esc(t[1]) + ' <span class="pill">' + t[3] + '</span> <small class="mini">DRHP: ' + esc(t[2]) + '</small></summary><div class="lvbody"></div></details>';
+    var n = words.length ? t[4].filter(function(x){ return lvNoteMatches(x, words); }).length : t[3];
+    c.push(n); all += n;
+  });
+  return {c: c, all: all, words: words};
+}
+function lvTxtSide(){
+  var k = lvTxtCounts(), h = "";
+  if (k.words.length) h += '<button class="lvitem' + (LVS.topic === -1 ? ' on' : '') + '" data-lvtopic="-1"><span>All chapters</span><em>' + k.all + '</em></button>';
+  LIVEDR.topics.forEach(function(t, i){
+    h += '<button class="lvitem' + (LVS.topic === i ? ' on' : '') + (k.words.length && !k.c[i] ? ' zero' : '') + '" data-lvtopic="' + i + '"><span>' + esc(t[1]) + '</span><em>' + k.c[i] + '</em></button>';
   });
   return h;
 }
-function lvFillTopic(d){
-  var i = +d.getAttribute("data-lvt"), t = LIVEDR.topics[i], body = d.querySelector(".lvbody");
-  if (!t || !body || body.getAttribute("data-done")) return;
-  var shown = +body.getAttribute("data-n") || 0, step = 25, next = t[4].slice(shown, shown + step);
-  var ul = body.querySelector("ul");
-  if (!ul) { body.innerHTML = '<ul class="lvl"></ul><p class="more"></p>'; ul = body.querySelector("ul"); }
-  ul.insertAdjacentHTML("beforeend", next.map(lvNoteHtml).join(""));
-  shown += next.length; body.setAttribute("data-n", shown);
-  var more = body.querySelector(".more");
-  more.innerHTML = shown < t[4].length ? '<button class="lk" data-lvnext="' + i + '">Show ' + Math.min(step, t[4].length - shown) + ' more (' + (t[3] - shown) + ' left)</button>' : (t[3] > t[4].length ? '<span class="mini">The first ' + t[4].length + ' of ' + t[3] + ' are listed here.</span>' : "");
+function lvStatement(n, words, showPaper){
+  return '<div class="lvrow"><p>' + lvHl(n[0], words) + '</p><span class="lvmeta">' + (n[2] ? '<span class="lvpg">p. ' + esc(n[2]) + '</span>' : '') +
+    (n[3] > 1 ? '<span class="lvalso">also in ' + (n[3] - 1) + ' more</span>' : '') + (showPaper ? '<span class="lvfrom">' + esc(LIVEDR.nm[n[1]] || "Unnamed paper") + '</span>' : '') + '</span></div>';
+}
+function lvTxtPane(){
+  var k = lvTxtCounts(), words = k.words, h = "", t, notes, groups = {}, order = [], shown, left;
+  if (LVS.topic === -1 && !words.length) LVS.topic = 0;
+  if (LVS.topic === -1) {
+    var flat = [];
+    LIVEDR.topics.forEach(function(tt){ tt[4].forEach(function(n){ if (lvNoteMatches(n, words)) flat.push([tt, n]); }); });
+    h = '<div class="lvphead"><h3>All chapters</h3><span class="mini">' + lvPlural(flat.length, "match").replace(/matchs?$/, flat.length === 1 ? "match" : "matches") + '</span></div>';
+    flat.slice(0, LVS.flat).forEach(function(x){ h += '<div class="lvcard lvflat"><span class="pill">' + esc(x[0][1]) + '</span>' + lvStatement(x[1], words, true) + '</div>'; });
+    if (flat.length > LVS.flat) h += '<p><button class="btn alt" data-lvmore="flat">Show ' + Math.min(40, flat.length - LVS.flat) + ' more (' + (flat.length - LVS.flat) + ' left)</button></p>';
+    return h;
+  }
+  t = LIVEDR.topics[LVS.topic];
+  if (!t) return "";
+  notes = t[4].filter(function(n){ return lvNoteMatches(n, words); });
+  notes.forEach(function(n){
+    var key = n[1];
+    if (!groups[key]) { groups[key] = []; order.push(key); }
+    groups[key].push(n);
+  });
+  order.sort(function(a, b){ return (groups[b].length - groups[a].length) || ((LIVEDR.nm[a] || "") < (LIVEDR.nm[b] || "") ? -1 : 1); });
+  h = '<div class="lvphead"><h3>' + esc(t[1]) + '</h3><span class="mini">DRHP: ' + esc(t[2]) + '</span><span class="mini lvcount">' + (words.length ? notes.length + ' of ' : '') + t[3] + ' statements from ' + lvPlural(order.length, "paper") + '</span></div>';
+  if (words.length && k.all > k.c[LVS.topic]) h += '<p class="lvelse"><button class="lk" data-lvtopic="-1">' + (k.all - k.c[LVS.topic]) + ' more matches in other chapters. Search all chapters</button></p>';
+  if (!order.length) return h + '<p class="mini">Nothing in this chapter matches “' + esc(LVS.q) + '”.</p>';
+  shown = order.slice(0, LVS.papers);
+  shown.forEach(function(key){
+    var list = groups[key];
+    h += '<section class="lvpaper"><header><b>' + esc(LIVEDR.nm[key] || "Unnamed paper") + '</b><span class="pill">' + lvPlural(list.length, "statement") + '</span></header>' +
+      list.map(function(n){ return lvStatement(n, words, false); }).join("") + '</section>';
+  });
+  left = order.length - shown.length;
+  if (left > 0) h += '<p><button class="btn alt" data-lvmore="papers">Show ' + Math.min(8, left) + ' more papers (' + left + ' left)</button></p>';
+  if (!words.length && t[3] > t[4].length) h += '<p class="mini">The first ' + t[4].length + ' of ' + t[3] + ' statements are listed here.</p>';
+  return h;
+}
+function lvTxt(){
+  if (!LIVEDR.topics.length) return '<p class="mini">No written details have been stored yet.</p>';
+  if (LVS.topic === null || LVS.topic === undefined) LVS.topic = 0;
+  return '<p class="lede lvlede">Statements taken from the papers, each checked against the page it came from. Choose a chapter from the list; the statements are grouped under the paper they were read from, with the page.</p>' +
+    '<div class="tools"><input type="search" id="lvq" placeholder="Search all written details, for example a bank, a project or a date" aria-label="Search the written details" value="' + lvAttr(LVS.q) + '"></div>' +
+    '<div class="lvsplit" id="lvsplit"><div class="lvside" id="lvside" role="group" aria-label="DRHP chapters">' + lvTxtSide() + '</div><div class="lvpane" id="lvpane">' + lvTxtPane() + '</div></div>';
+}
+
+/* ---- Registers ---- */
+function lvRegText(x){
+  var a = x[5] || {}, parts = [x[0], x[1], /^\d{4}-\d{2}-\d{2}$/.test(x[1]) ? lvDay(x[1]) : "", x[3], x[4], x[2] == null ? "" : lvFmt(x[2], "cr") + " " + x[2], LIVEDR.nm[x[6]] || ""];
+  Object.keys(a).forEach(function(k){ parts.push(a[k]); });
+  return parts.join(" ");
+}
+function lvRegCounts(){
+  var words = lvWords(LVS.rq), c = [];
+  LIVEDR.regs.forEach(function(r){ c.push(words.length ? r[3].filter(function(x){ return lvHas(lvRegText(x), words); }).length : r[2]); });
+  return {c: c, words: words};
+}
+function lvRegSide(){
+  var k = lvRegCounts(), h = "";
+  LIVEDR.regs.forEach(function(r, i){
+    h += '<button class="lvitem' + (LVS.reg === i ? ' on' : '') + (k.words.length && !k.c[i] ? ' zero' : '') + '" data-lvreg="' + i + '"><span>' + esc(r[1]) + '</span><em>' + k.c[i] + '</em></button>';
+  });
+  return h;
+}
+function lvCard(x, words){
+  var a = x[5] || {}, keys = Object.keys(a).slice(0, 6), date = /^\d{4}-\d{2}-\d{2}$/.test(x[1]) ? lvDay(x[1]) : x[1], st = x[3] || "";
+  var h = '<article class="lvcard"><h4>' + lvHl(x[0], words) + '</h4><div class="lvtags">';
+  if (date) h += '<span class="pill">' + esc(date) + '</span>';
+  if (st) h += '<span class="pill' + (/in force|valid|active|current|subsisting|operational|renewed|live/i.test(st) ? ' ok' : '') + '">' + lvHl(st, words) + '</span>';
+  if (x[2] != null) h += '<span class="pill info">₹ ' + lvFmt(x[2], "cr") + ' Cr</span>';
+  h += '</div>';
+  if (x[4]) h += '<p class="lvparties">' + lvHl(x[4], words) + '</p>';
+  if (keys.length) h += '<dl class="lvdl">' + keys.map(function(k){ return '<dt>' + esc(k.replace(/_/g, " ")) + '</dt><dd>' + lvHl(a[k], words) + '</dd>'; }).join("") + '</dl>';
+  return h + '<small class="lvsrc">' + esc(lvSrc(x[6], x[7])) + '</small></article>';
+}
+function lvRegPane(){
+  var r = LIVEDR.regs[LVS.reg], words = lvWords(LVS.rq), list, h;
+  if (!r) return "";
+  list = r[3].filter(function(x){ return !words.length || lvHas(lvRegText(x), words); });
+  h = '<div class="lvphead"><h3>' + esc(r[1]) + '</h3><span class="mini lvcount">' + (words.length ? list.length + ' of ' : '') + r[2] + ' entries</span></div>';
+  if (!list.length) return h + '<p class="mini">Nothing in this register matches “' + esc(LVS.rq) + '”.</p>';
+  h += '<div class="lvgrid">' + list.slice(0, LVS.rn).map(function(x){ return lvCard(x, words); }).join("") + '</div>';
+  if (list.length > LVS.rn) h += '<p><button class="btn alt" data-lvmore="reg">Show ' + Math.min(12, list.length - LVS.rn) + ' more (' + (list.length - LVS.rn) + ' left)</button></p>';
+  if (!words.length && r[2] > r[3].length) h += '<p class="mini">The first ' + r[3].length + ' of ' + r[2] + ' are listed here.</p>';
+  return h;
 }
 function lvRegs(){
   if (!LIVEDR.regs.length) return '<p class="mini">No register entries have been stored yet.</p>';
-  return LIVEDR.regs.map(function(r, i){
-    return '<details class="lvd" data-lvr="' + i + '"><summary>' + esc(r[1]) + ' <span class="pill">' + r[2] + '</span></summary><div class="lvbody tw"></div></details>';
-  }).join("");
+  if (LVS.reg === null || LVS.reg === undefined || !LIVEDR.regs[LVS.reg]) LVS.reg = 0;
+  return '<p class="lede lvlede">Loans, guarantees, charges, approvals, properties, insurance, contracts and people, as read from the papers. Choose a register from the list; each entry is a card.</p>' +
+    '<div class="tools"><input type="search" id="lvrq" placeholder="Search the registers, for example a lender, an amount or a date" aria-label="Search the registers" value="' + lvAttr(LVS.rq) + '"></div>' +
+    '<div class="lvsplit" id="lvsplit"><div class="lvside" id="lvside" role="group" aria-label="Registers">' + lvRegSide() + '</div><div class="lvpane" id="lvpane">' + lvRegPane() + '</div></div>';
 }
-function lvFillReg(d){
-  var i = +d.getAttribute("data-lvr"), r = LIVEDR.regs[i], body = d.querySelector(".lvbody");
-  if (!r || !body || body.getAttribute("data-done")) return;
-  var shown = +body.getAttribute("data-n") || 0, step = 30, next = r[3].slice(shown, shown + step);
-  var tb = body.querySelector("tbody");
-  if (!tb) { body.innerHTML = '<table class="lvt"><thead><tr><th>Item</th><th>Date</th><th>₹ Cr</th><th>Status</th><th>Details</th><th>Paper</th></tr></thead><tbody></tbody></table><p class="more"></p>'; tb = body.querySelector("tbody"); }
-  tb.insertAdjacentHTML("beforeend", next.map(function(x){
-    var det = Object.keys(x[5] || {}).slice(0, 4).map(function(k){ return '<span class="mini">' + esc(k.replace(/_/g, " ")) + ':</span> ' + esc(x[5][k]); }).join("<br>");
-    return '<tr><td><b>' + esc(x[0]) + '</b>' + (x[4] ? '<br><small>' + esc(x[4]) + '</small>' : "") + '</td><td>' + esc(/^\d{4}-\d{2}-\d{2}$/.test(x[1]) ? lvDay(x[1]) : x[1]) + '</td><td class="figv">' + (x[2] == null ? "" : lvNum(x[2], "cr")) + '</td><td>' + esc(x[3]) + '</td><td>' + det + '</td><td><small>' + esc(lvSrc(x[6], x[7])) + '</small></td></tr>';
-  }).join(""));
-  shown += next.length; body.setAttribute("data-n", shown);
-  var more = body.querySelector(".more");
-  more.innerHTML = shown < r[3].length ? '<button class="lk" data-lvnextr="' + i + '">Show ' + Math.min(step, r[3].length - shown) + ' more</button>' : (r[2] > r[3].length ? '<span class="mini">The first ' + r[3].length + ' of ' + r[2] + ' are listed here.</span>' : "");
+
+/* ---- the tab ---- */
+function lvRoot(){
+  var p = LIVEDR.prog, n = LIVEDR.n;
+  function tile(sub, num, label){ return '<button class="lvtile' + (LVS.sub === sub ? ' on' : '') + '" data-lvsub="' + sub + '" aria-pressed="' + (LVS.sub === sub) + '"><strong>' + num + '</strong><span>' + label + '</span></button>'; }
+  var h = '<div class="lvtiles"><div class="lvtile static"><strong>' + p.doneDirect + ' <small>/ ' + p.direct + '</small></strong><span>data-room files read</span></div>' +
+    tile("fig", n.figures, "figures") + tile("txt", n.notes, "written details") + tile("reg", n.registers, "register entries") + '</div>';
+  return h + '<div class="lvbody2">' + (LVS.sub === "txt" ? lvTxt() : LVS.sub === "reg" ? lvRegs() : lvFigures()) + '</div>';
 }
 function vLive(){
   var h = '<h2>Data room</h2>';
   if (!LIVEDR) {
     return h + '<p class="lede">This tab fills itself from the daily read of the IPO data room. The first data file has not been published yet. It appears here after the next run of the data room reader (Actions, Data room ingest).</p>';
   }
-  var p = LIVEDR.prog, n = LIVEDR.n;
-  h += '<p class="lede">What the daily read of the Project Inferno data room has found so far: figures with their year and source, the written details of the papers under the DRHP chapter they belong to, and the registers. It updates by itself after every run. Last change: <b>' + esc(lvWhen(LIVEDR.at)) + '</b>.</p>' +
-    '<div class="stats" style="grid-template-columns:repeat(4,minmax(0,1fr))"><div><strong>' + p.doneDirect + ' / ' + p.direct + '</strong><span>data-room files read</span></div><div><strong>' + n.figures + '</strong><span>figures</span></div><div><strong>' + n.notes + '</strong><span>written details</span></div><div><strong>' + n.registers + '</strong><span>register entries</span></div></div>';
-  h += '<div class="sec"><h2>Figures</h2>' + lvFigures() + '</div>';
-  h += '<div class="sec"><h2>Written details by DRHP chapter</h2><p class="lede">Statements taken from the papers, each checked against the page it came from. Open a chapter to read them; the paper and page are under each line.</p>' + lvTopics() + '</div>';
-  h += '<div class="sec"><h2>Registers</h2><p class="lede">Loans, guarantees, charges, approvals, properties, insurance, contracts and people, as read from the papers.</p><div class="box">' + lvRegs() + '</div></div>';
-  return h;
+  return h + '<p class="lede">What the daily read of the Project Inferno data room has found so far. It updates by itself after every run. Last change: <b>' + esc(lvWhen(LIVEDR.at)) + '</b>. Choose a part below.</p><div id="lvroot">' + lvRoot() + '</div>';
+}
+function lvPaint(){ var r = lvEl("lvroot"); if (r) r.innerHTML = lvRoot(); }
+function lvPaintPane(){
+  var s = lvEl("lvside"), p = lvEl("lvpane");
+  if (s) s.innerHTML = LVS.sub === "txt" ? lvTxtSide() : lvRegSide();
+  if (p) p.innerHTML = LVS.sub === "txt" ? lvTxtPane() : lvRegPane();
+}
+function lvToTop(){
+  var e = lvEl("lvsplit");
+  if (e && e.getBoundingClientRect().top < 0) e.scrollIntoView({block: "start"});
 }
 
 /* ---------- the Internal tab (last in the list, small) ---------- */
@@ -316,26 +446,25 @@ function vInternal(){
 /* ---------- events ---------- */
 document.addEventListener("change", function(e){
   var t = e.target;
-  if (t && t.id === "lvent") { LVS.ent = t.value; render(false); }
+  if (t && t.id === "lvent" && t.value) { LVS.ent = t.value; lvPaint(); }
 });
 document.addEventListener("input", function(e){
   var t = e.target;
-  if (t && t.id === "lvq") {
-    LVS.q = t.value;
-    var box = document.getElementById("lvres");
-    if (box) { box.innerHTML = lvTopicBody(); }
-  }
+  if (!t) return;
+  if (t.id === "lvq") { LVS.q = t.value; LVS.papers = 8; LVS.flat = 40; if (!lvWords(LVS.q).length && LVS.topic === -1) LVS.topic = 0; lvPaintPane(); }
+  else if (t.id === "lvrq") { LVS.rq = t.value; LVS.rn = 12; lvPaintPane(); }
 });
-document.addEventListener("toggle", function(e){
-  var d = e.target;
-  if (!d || !d.open || !d.getAttribute) return;
-  if (d.getAttribute("data-lvt") !== null) lvFillTopic(d);
-  else if (d.getAttribute("data-lvr") !== null) lvFillReg(d);
-}, true);
 document.addEventListener("click", function(e){
-  var b = e.target && e.target.closest ? e.target.closest("button[data-lvnext],button[data-lvnextr]") : null;
+  var b = e.target && e.target.closest ? e.target.closest("[data-lvsub],[data-lvent],[data-lvyears],[data-lvtopic],[data-lvreg],[data-lvmore]") : null;
   if (!b) return;
-  var d;
-  if (b.getAttribute("data-lvnext") !== null) { d = document.querySelector('details[data-lvt="' + b.getAttribute("data-lvnext") + '"]'); if (d) lvFillTopic(d); }
-  else if (b.getAttribute("data-lvnextr") !== null) { d = document.querySelector('details[data-lvr="' + b.getAttribute("data-lvnextr") + '"]'); if (d) lvFillReg(d); }
+  if (b.getAttribute("data-lvsub") !== null) { LVS.sub = b.getAttribute("data-lvsub"); LVS.papers = 8; LVS.flat = 40; LVS.rn = 12; lvPaint(); }
+  else if (b.getAttribute("data-lvent") !== null) { LVS.ent = b.getAttribute("data-lvent"); lvPaint(); }
+  else if (b.getAttribute("data-lvyears") !== null) { LVS.years = !LVS.years; lvPaint(); }
+  else if (b.getAttribute("data-lvtopic") !== null) { LVS.topic = +b.getAttribute("data-lvtopic"); LVS.papers = 8; LVS.flat = 40; lvPaintPane(); lvToTop(); }
+  else if (b.getAttribute("data-lvreg") !== null) { LVS.reg = +b.getAttribute("data-lvreg"); LVS.rn = 12; lvPaintPane(); lvToTop(); }
+  else if (b.getAttribute("data-lvmore") !== null) {
+    var w = b.getAttribute("data-lvmore");
+    if (w === "papers") LVS.papers += 8; else if (w === "flat") LVS.flat += 40; else LVS.rn += 12;
+    lvPaintPane();
+  }
 });

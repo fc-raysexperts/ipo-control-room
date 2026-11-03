@@ -1,5 +1,22 @@
 # Changelog
 
+## Version 18 (2 November 2026)
+
+The Data room tab is easier to read. Every detail is still there; only the layout changed. `live/data.js` and the data room reader (pipeline 1.4.0) are not touched, so nothing needs to be re-run.
+
+Changed
+- One part at a time: the tiles at the top (Figures, Written details, Registers) are buttons. Only the chosen part is on the page.
+- Written details: the DRHP chapters are a list on the left (with the number of statements in each), and the chosen chapter fills the right side. Statements are grouped under the paper they were read from (8 papers at a time, then "Show more papers"), each statement on its own row with its page and "also in N more" when other papers say the same. The search box filters the chapter list and the statements and highlights what it found; "Search all chapters" shows every match in one list.
+- Registers: the same list on the left, and every entry is a card (title, date, status and amount as small tags, the parties, the details as label and value, the paper and page), 12 at a time, with its own search box (title, parties, details, date, amount or paper).
+- Figures: company and basis are buttons (the rest in a drop-down). The table is grouped under Profit and loss, Equity and liabilities, Assets, Cash flow, Share capital, Business, Valuation and Loans, shows the latest 6 years first ("Show all years" for the rest), keeps the first column in view while scrolling sideways, shows every figure in the same format (2 decimals, Indian digit grouping, losses in red and with a minus sign) and shows figures from live sites or earlier papers in lighter italic type. Hover over a figure for its exact value, paper and page.
+- On a phone the chapter and register lists become a row of buttons that scrolls sideways, and the company buttons do the same.
+
+Not changed
+- What the tab shows: the same figures, statements and register entries, from the same data file. Flags, legal and tax entries stay on the small Internal tab only.
+- Pipeline, workflow, Documents and data hints, Drive sync, Checklist status.
+
+Files changed: `js/views/live.js`, `css/live.css`, `docs/CHANGELOG.md`, `package.json`.
+
 ## Version 17 (2 November 2026)
 
 The dashboard now reads the data room reader's database. The reader saves `live/data.js` after every daily run and Vercel redeploys; until that file exists every tab shows what it showed before.
