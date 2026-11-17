@@ -1,5 +1,23 @@
 # Changelog
 
+## Version 19 (9 November 2026)
+
+Content update after the signed FY26 statements arrived and the restatement, industry report and due diligence drafts were prepared. No code changed. `live/data.js` and the data room reader are not touched, so nothing needs to be re-run.
+
+Changed
+- Figures: a new group, *FY26 consolidated (audited accounts, report of 8 Sep 2026)*, with revenue, profit before tax, profit after tax, earnings per share, total assets, equity, cash and cash from operations. Profit after tax and earnings per share moved into it from *Final DRHP* (values unchanged). Their source now starts with "Audited", so the live feed does not replace them.
+- Checklist status: chapter 20 (Restated financial information) changes from Blocked to Partly drafted (management draft ready, auditor's examination pending). Chapters 7, 13, 21 and 22 say what now exists.
+- This week: the timeline step *Finalize Restated Financial Statement of September* is In progress, and the first risk says a management draft exists.
+- DRHP data, newer than the Final DRHP: five new rows (audited FY26 accounts, restatement draft, industry report draft, due diligence drafts, data-room tree). The contingent-liability, Mayur Dyechem and AY 2022-23 rows were checked against the signed FY26 accounts; the figures were right and are unchanged.
+- Start here, What is new: one new entry.
+- README: says which Drive folder the daily job reads, and that the contingent-liability figures are now checked.
+
+Not changed on purpose
+- No restated figure is shown anywhere on the page. The restatement is a management draft, so the page keeps showing the audited figure once, from the best source.
+- Red flags and due diligence observations stay off the main tabs (the Internal tab only).
+
+Files changed: `js/data/figures.js`, `js/data/chapters.js`, `js/data/drhp-newer.js`, `js/data/week-plan.js`, `js/app.js`, `README.md`, `docs/CHANGELOG.md`, `package.json`.
+
 ## Version 18 (2 November 2026)
 
 The Data room tab is easier to read. Every detail is still there; only the layout changed. `live/data.js` and the data room reader (pipeline 1.4.0) are not touched, so nothing needs to be re-run.

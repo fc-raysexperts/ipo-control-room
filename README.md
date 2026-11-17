@@ -1,7 +1,7 @@
 # RPEL IPO Control Room
 
 Static dashboard (plain HTML, CSS and JavaScript). No build step, no dependencies.
-Version 16, last content update 23 October 2026.
+Version 19, last content update 9 November 2026.
 
 ## Folder layout
 
@@ -62,6 +62,7 @@ Writing rules:
 - Do not edit `live/data.js` and do not upload it by hand. When you replace the project with a ZIP, leave `live/data.js` out of the ZIP (or do not let it overwrite the newer file in the repository).
 - Red flags, legal and tax entries and notes about disputes, tax and risk appear only on the Internal tab (last in the list). To change which entries count as such, edit `pipeline/lib/publish.js` (see `pipeline/README.md`, *The website data file*).
 - If the push in that step is refused, set the repository's *Settings > Actions > General > Workflow permissions* to *Read and write*.
+- **Which Drive folder is read.** The daily job reads only the one folder set in `GDRIVE_ROOT_FOLDER_ID` (the built-in default is *Project Inferno- Offer Document Folders*). A paper saved in any other Drive folder, for example a separate *IPO Files* folder, is not read until it is also placed in that folder. The audited FY26 statements (consolidated and standalone PDFs, report of 8 Sep 2026) belong in its *Financial Information* subfolder.
 
 ## Figures
 
@@ -101,4 +102,4 @@ Opening `index.html` by double-click also works.
 - Drive sync: the "Quick check" and "Full re-scan" buttons work only when the page is opened inside Claude with the Google Drive connection. On Vercel they are hidden and the tab shows the saved snapshot in `js/data/drive-snapshot.js`.
 - The Google Fonts stylesheet loads from the internet. Offline, the page falls back to system fonts.
 - Figures are as of the dates shown on each tab. Past figures use the first source that holds them: Zoho Books, then the audited accounts, then other official records, then live websites or databases, then documents provided earlier (see the Sources tab). Projections, targets and plans are shown as they stand in the documents. The "FY26 review" tab uses Zoho Books figures only, and "Plan and targets" holds the projections and the items management must settle.
-- Contingent liabilities, Mayur Dyechem and income tax AY 2022-23 on the DRHP data tab follow the audited Note 28(i) as quoted in the chat of 18 October 2026. Check them against the audited FY26 accounts before the page is shown outside the team.
+- Contingent liabilities, Mayur Dyechem and income tax AY 2022-23 on the DRHP data tab follow the audited Note 28(i) (standalone) and Note 27(i) (consolidated). They were checked against the signed FY26 accounts (auditor report of 8 September 2026) on 9 November 2026 and agree.

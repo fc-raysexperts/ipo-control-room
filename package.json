@@ -1,6 +1,6 @@
 {
   "name": "rpel-ipo-control-room",
-  "version": "18.0.0",
+  "version": "19.0.0",
   "private": true,
   "description": "RPEL IPO Control Room: static dashboard, no build step",
   "scripts": {
