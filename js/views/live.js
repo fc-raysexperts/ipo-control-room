@@ -63,17 +63,30 @@ lvApplyFigures();
 
 /* ---------- Drive sync, Checklist status, Start here ---------- */
 var LV_FOLDERS = null;
+/* Drive ids of the folders, used for the links on Drive sync. Order of trust:
+   1. LIVEDR.fid: written by the daily read for EVERY folder, empty ones too (data room reader 1.4.1 and later), so a folder created
+      tomorrow is linked without any change to this page;
+   2. the snapshot of 23 Oct (SNAPF);
+   3. LV_BRIDGE_IDS: the top folders added on 9 Nov 2026, so their links work before the first run that saves fid. Safe to leave in. */
+var LV_BRIDGE_IDS = {
+  "RPEL DRHP - Final": "10Q_SGM4H-2pKFJQuo0IdPQUsD1fnPQPd",
+  "RPEL Due Diligence Drafts": "1jwH4bXXCCZzi3v1gjTcbdAWvZTWDbAbp",
+  "RPEL IPO Data Room": "1bCRhSnF7qhyPubzM_hMutKehfwpb5dxE",
+  "RPEL Industry Report (Draft)": "1Xs4-P8m-f5KtlKH5_0cCkJiY4H7WAeS1",
+  "RPEL Restated Financial Information": "1yL7WQ6Q15rSY-IrVmBm-9TvlIz-F7YAk"
+};
 function liveDriveFolders(){
   if (!LIVEDR || typeof SNAPF === "undefined") return null;
   if (LV_FOLDERS) return LV_FOLDERS;
-  var live = {}, all = {}, snapBy = {}, subs = {}, out = [];
+  var live = {}, all = {}, snapBy = {}, subs = {}, out = [], fid = LIVEDR.fid || {};
   function addPath(p){ var parts = String(p).split("/"), k, q; for (k = 1; k <= parts.length; k++) { q = parts.slice(0, k).join("/"); if (q) all[q] = true; } }
   LIVEDR.folders.forEach(function(a){ live[a[0]] = a; if (a[0]) addPath(a[0]); });
   SNAPF.forEach(function(f){ snapBy[f.p] = f; addPath(f.p); });
+  Object.keys(fid).forEach(addPath); /* folders that exist but hold no file yet still get a row, and count as empty */
   Object.keys(all).forEach(function(q){ var i = q.lastIndexOf("/"); if (i > 0) { var par = q.slice(0, i); subs[par] = (subs[par] || 0) + 1; } });
   Object.keys(all).sort().forEach(function(q){
     var l = live[q], s = snapBy[q];
-    out.push({p: q, id: s ? s.id : null, f: l ? l[1] : 0, r: l ? l[2] : 0, s: subs[q] || 0, m: l ? (l[3] || null) : null});
+    out.push({p: q, id: fid[q] || (s ? s.id : null) || LV_BRIDGE_IDS[q] || null, f: l ? l[1] : 0, r: l ? l[2] : 0, s: subs[q] || 0, m: l ? (l[3] || null) : null});
   });
   LV_FOLDERS = out;
   return out;

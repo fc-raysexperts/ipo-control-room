@@ -2,7 +2,7 @@
 var DOCS_MAP = [
  ["History and Certain Corporate Affairs","Capital Structure","Section-I: General Information"],
  ["Our Management","Our Promoter and Promoter Group"],
- ["Financial Information"],
+ ["Financial Information","RPEL Restated Financial Information"],
  ["Financial Indebtedness"],
  ["Our Business"],
  ["Government and Other Approvals"],

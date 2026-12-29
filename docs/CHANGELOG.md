@@ -1,5 +1,22 @@
 # Changelog
 
+## Version 20 (29 December 2026)
+
+Fix: five folders on the Drive sync tab had links that went nowhere (RPEL DRHP - Final, RPEL Due Diligence Drafts, RPEL IPO Data Room, RPEL Industry Report (Draft), RPEL Restated Financial Information). New folders are now linked on their own. Needs the data room reader 1.4.1 (same update) for the automatic part; the five links work as soon as this page is live.
+
+Why it happened
+- The page took a folder's link from the saved list of Drive folders made on 23 Oct 2026. The daily read sent only names and counts, never the folder's Drive id, so any folder created after 23 Oct had no id and its link became "#".
+
+Changed
+- Drive sync: a folder's link now comes from the daily read first (`fid` in `live/data.js`, every folder, empty ones too), then the 23 Oct list, then a short built-in list holding the five folders above, so they work before the next run. A folder with no id at all opens a Drive search for its name instead of "#".
+- Drive sync: a folder that exists but holds no file yet now appears (as an empty folder to fill), instead of waiting for its first file.
+- Empty folders list and Checklist status use the same link rule, so no "null" or "#" link can appear.
+- The new folders are tied to where they belong: RPEL Restated Financial Information now shows against chapter 20 (Restated financial information) on Checklist status and in the Financials and accounting group on Documents and data; RPEL Industry Report (Draft) shows against chapter 13 (Industry overview). The other three new folders cover several chapters and stay as "Several".
+- Tab icon: a chart-up emoji (📈) now shows on the Chrome tab (one line in `index.html`; change the emoji there to use another).
+- `npm run dev` no longer prints the harmless clipboard error on Windows (`--no-clipboard` added to the dev command).
+
+Files: `js/views/live.js`, `js/views/week-checklist-drive.js`, `js/data/chapters.js`, `js/data/docs-map.js`, `index.html`, `package.json`, and in the reader `lib/drive.js`, `lib/engine.js`, `lib/publish.js`, `test/v141.test.js`.
+
 ## Version 19 (9 November 2026)
 
 Content update after the signed FY26 statements arrived and the restatement, industry report and due diligence drafts were prepared. No code changed. `live/data.js` and the data room reader are not touched, so nothing needs to be re-run.

@@ -106,6 +106,12 @@ export async function discover(ctx) {
     if (rec.parent && reopened.has(rec.parent) && rec.status !== 'gone') changed[id] = { ...rec, status: 'gone', prevStatus: rec.status, dropped: false, goneAt: stamp };
   }
   await store.hset('files', changed);
+  // Every folder's Drive id by path (also folders that are still empty), so the website can link a folder created after its last build.
+  // When some folder could not be opened this time, the ids saved earlier are kept for the folders below it.
+  if (listing.folderIds && Object.keys(listing.folderIds).length) {
+    const kept = incomplete.length ? ((await store.get('folderids')) || {}) : {};
+    await store.set('folderids', { ...kept, ...listing.folderIds });
+  }
   if (!baseline && listing.files.length) {
     const n = Object.values({ ...existing, ...changed }).filter((r) => batchOf(r) === 'baseline' && r.status !== 'gone').length;
     await store.set('baseline', { ts: stamp, total: n, listed: listing.files.length });

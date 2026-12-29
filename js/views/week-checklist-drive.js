@@ -55,9 +55,14 @@ function driveFor(names){
   names.forEach(function(n){ rs.forEach(function(r){ if (r.n === n) { out.files += r.files; out.read += r.read; out.empty += r.empties.length; out.found++; } }); });
   return out;
 }
+/* One place that builds a folder link. With the folder id it opens the folder; without it (a folder the page has not met yet) it opens a Drive search for the
+   folder name instead of a dead "#". The daily read now saves every folder id, so the search link is only a safety net. */
+function driveHref(id, name){
+  return id ? DRIVE_URL + id : "https://drive.google.com/drive/search?q=" + encodeURIComponent('type:folder "' + name + '"');
+}
 function driveLink(name){
   var rs = driveRoots(), i;
-  for (i=0;i<rs.length;i++) if (rs[i].n === name && rs[i].id) return DRIVE_URL + rs[i].id;
+  for (i=0;i<rs.length;i++) if (rs[i].n === name) return driveHref(rs[i].id, name);
   return null;
 }
 
@@ -270,7 +275,7 @@ function vDrive(){
   rs.forEach(function(r){
     var chs = CHAP.filter(function(c){ return c.roots.indexOf(r.n) > -1; }).map(function(c){ return c.n; });
     var lv = S.live && r.id ? S.live.roots[r.id] : null, chg = lv && (lv[0] !== r.direct || lv[1] !== r.directSubs);
-    h += '<tr><td><a href="'+(r.id ? DRIVE_URL+r.id : "#")+'" target="_blank" rel="noopener"><b>'+esc(r.n)+'</b></a>'+(chg ? '<br><span class="pill warn">Top level changed since the count</span>' : '')+'</td><td>'+r.files+'</td>'+(driveFeedOn() ? '<td>'+r.read+'</td>' : '')+'<td>'+(r.folders-1)+'</td><td>'+r.empties.length+'</td><td>'+(r.newest ? esc(r.newest) : "")+'</td><td>'+(chs.length ? chs.join(", ") : "Several")+'</td></tr>';
+    h += '<tr><td><a href="'+driveHref(r.id, r.n)+'" target="_blank" rel="noopener"><b>'+esc(r.n)+'</b></a>'+(chg ? '<br><span class="pill warn">Top level changed since the count</span>' : '')+'</td><td>'+r.files+'</td>'+(driveFeedOn() ? '<td>'+r.read+'</td>' : '')+'<td>'+(r.folders-1)+'</td><td>'+r.empties.length+'</td><td>'+(r.newest ? esc(r.newest) : "")+'</td><td>'+(chs.length ? chs.join(", ") : "Several")+'</td></tr>';
   });
   h += '</table></div></div><div class="sec"><h2>Empty folders: documents still to upload</h2><div class="box">';
   var any = false;
@@ -279,7 +284,7 @@ function vDrive(){
     h += '<details><summary>'+esc(r.n)+' <span class="pill" style="margin-left:6px">'+r.empties.length+' empty</span></summary><ul>';
     r.empties.forEach(function(f){
       var lv = S.live && S.live.emp[f.id], now = lv && (lv[0] + lv[1] > 0);
-      h += '<li><a href="'+DRIVE_URL+f.id+'" target="_blank" rel="noopener">'+esc(f.p.split("/").slice(1).join(" / "))+'</a>'+(now ? ' <span class="pill ok">now has '+plural(lv[0],"file")+(lv[1] ? ' and '+plural(lv[1],"folder") : "")+'</span>' : "")+'</li>';
+      h += '<li><a href="'+driveHref(f.id, f.p.split("/").pop())+'" target="_blank" rel="noopener">'+esc(f.p.split("/").slice(1).join(" / "))+'</a>'+(now ? ' <span class="pill ok">now has '+plural(lv[0],"file")+(lv[1] ? ' and '+plural(lv[1],"folder") : "")+'</span>' : "")+'</li>';
     });
     h += '</ul></details>';
   });

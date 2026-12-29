@@ -111,7 +111,7 @@ class Pool {
 }
 
 // files: object id -> file record; facts: object key -> fact; records: type -> id -> record; notes: id -> note; inbox: array
-export function buildSnapshot({ files = {}, facts = {}, records = {}, notes = {}, inbox = [], now = Date.now() }) {
+export function buildSnapshot({ files = {}, facts = {}, records = {}, notes = {}, inbox = [], folderIds = {}, now = Date.now() }) {
   const names = new Pool();
   const paths = new Pool();
   const entities = new Pool();
@@ -225,6 +225,7 @@ export function buildSnapshot({ files = {}, facts = {}, records = {}, notes = {}
     f: FORMAT,
     prog: progress,
     folders,
+    fid: Object.fromEntries(Object.entries(folderIds || {}).sort(([a], [b]) => (a < b ? -1 : 1))), // folder path -> Drive id (links on Drive sync)
     idx: fileIndex,
     metrics: metricsList.map((m) => [m, METRIC_LABELS[m]]),
     figs: figures,
@@ -264,14 +265,14 @@ export function readLiveJs(file) {
 
 // Loads what buildSnapshot needs from the store (the same keys the run writes).
 export async function loadState(store) {
-  const [files, facts, inbox, types] = await Promise.all([store.hgetall('files'), store.get('facts'), store.get('inbox'), store.get('rec_types')]);
+  const [files, facts, inbox, types, folderIds] = await Promise.all([store.hgetall('files'), store.get('facts'), store.get('inbox'), store.get('rec_types'), store.get('folderids')]);
   const list = types || [];
   const recs = await store.mget(list.map((t) => `rec:${t}`));
   const records = {};
   list.forEach((t, i) => { records[t] = recs[i] || {}; });
   const shards = await store.mget(SHARDS.map((c) => `notes:${c}`));
   const notes = Object.assign({}, ...shards.map((x) => x || {}));
-  return { files, facts: facts || {}, inbox: inbox || [], records, notes };
+  return { files, facts: facts || {}, inbox: inbox || [], records, notes, folderIds: folderIds || {} };
 }
 
 // Writes live/data.js only when the content changed. Refuses to replace a good file with an obviously incomplete one.

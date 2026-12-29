@@ -87,17 +87,19 @@ export class Drive {
     return out;
   }
 
-  // Walks the whole tree below rootId. Returns { files, folders } with paths relative to the root.
+  // Walks the whole tree below rootId. Returns { files, folders, incomplete, folderIds } with paths relative to the root.
   async walk(rootId, { concurrency = 6, onProgress } = {}) {
     const files = [];
     const seenFolders = new Set([rootId]);
     const seenFiles = new Set();
     const incomplete = [];
+    const folderIds = {}; // folder path -> Drive id, for every folder reached (the website links each folder with it)
     let queue = [{ id: rootId, path: '' }];
     let folders = 0;
     while (queue.length) {
       const next = [];
       await pool(queue, concurrency, async (f) => {
+        if (f.path) folderIds[f.path] = f.id;
         let kids;
         try {
           kids = await this.listChildren(f.id);
@@ -139,7 +141,7 @@ export class Drive {
       });
       queue = next;
     }
-    return { files, folders, incomplete };
+    return { files, folders, incomplete, folderIds };
   }
 
   // Returns { buf, mime, name } (Google-native files are exported first).

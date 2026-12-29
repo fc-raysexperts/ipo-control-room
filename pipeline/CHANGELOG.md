@@ -1,5 +1,13 @@
 # Changelog (data room reader)
 
+## 1.4.1 - 29 Dec 2026
+
+Fix for the Drive sync tab of the website: the five folders added on 9 Nov (RPEL DRHP - Final, RPEL Due Diligence Drafts, RPEL IPO Data Room, RPEL Industry Report (Draft), RPEL Restated Financial Information) had a dead link, and any new folder would have the same. Cause: the reader knew every folder's Drive id while listing the data room but kept only the files, so `live/data.js` carried folder names and counts without ids and the page could link only the folders in its own saved list of 23 Oct. Extract the ZIP over the project; nothing to re-run by hand (the next daily run saves the ids and publishes them).
+
+* **Folder ids are kept.** The Drive listing (`walk`) now also returns `folderIds` (folder path to Drive id) for every folder it reached, empty folders and folders it could not open included. `discover` saves them in the database under `folderids`: replaced by each complete listing, merged with the saved ones when some folder could not be opened (so a temporary sharing problem does not lose links).
+* **`live/data.js` carries them** as `fid` (sorted by path). Format number unchanged (1), so an older page ignores it. A changed or new id changes the content, so the next run saves a new file.
+* Tests: 3 new (`test/v141.test.js`: the listing returns ids for empty and unopenable folders, discovery keeps or replaces the saved ids correctly, the data file carries `fid` and `loadState` reads it).
+
 ## 1.4.0 - 2 Nov 2026
 
 Asked for after the 1.3.1 sign-off ("where is all that shown in my dashboard, and is the code updating it along the way?"): until now the data room reader filled the database and the CSV files, and the website did not read either. Extract the ZIP over the project root (together with the website files), then run `publish` once.
