@@ -1,0 +1,44 @@
+/* Select Sections table on the long tabs (added in v22). Same look as the DRHP data table. */
+.selbox{margin-top:22px;scroll-margin-top:76px}
+.selh{font-family:var(--hdr);font-size:17px;font-weight:700;margin:0 0 8px}
+.seln{color:var(--muted);font-size:13.5px;margin:8px 2px 0;max-width:92ch}
+.selpick{width:100%;border-collapse:separate;border-spacing:8px;table-layout:fixed}
+.selpick td{padding:0;border:0;background:none}
+.selpick button{display:block;width:100%;min-height:46px;padding:9px 12px;text-align:left;font:inherit;font-size:14px;font-weight:600;line-height:1.3;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;cursor:pointer}
+.selpick button:hover{border-color:var(--cell2);color:var(--cell2)}
+.selpick button.on{background:var(--cell2);border-color:var(--cell2);color:#fff;cursor:default}
+.selpick td.selnil{background:none}
+#secview{margin-top:4px}
+#secview .sec > :is(.box,.note,.stats,p) + h3{margin-top:20px}   /* a sub-heading under a table or note gets room above it */
+#secview > .sec:first-child{margin-top:22px}
+.selback{margin:18px 0 0}
+@media (max-width:820px){ .selpick{border-spacing:6px} .selpick button{font-size:13px;padding:8px 9px} }
+@media (max-width:560px){
+  .selpick,.selpick tbody{display:block}
+  .selpick tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-bottom:6px}
+  .selpick td{display:block}
+  .selpick td.selnil{display:none}
+}
+
+/* Search this tab (added in v24): the box under Select Sections, and the result cards */
+.sqbox{margin-top:18px}
+.sqbox .tools{margin:0}
+.sqbox .tools input[type=search]{font:inherit;font-size:15px;padding:11px 14px;min-width:0}
+#secview > .sqhead,#secview > .sqhint{margin-top:22px}
+.sqhead{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;margin:0 0 10px}
+.sqhead h3{font-size:20px;margin:0}
+.sqhead .chip{margin-left:auto}
+.sqsecs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px}
+.sqchip{font:inherit;font-size:13.5px;line-height:1.3;padding:6px 12px;border-radius:99px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;text-align:left}
+.sqchip:hover{border-color:var(--cell2);color:var(--cell2)}
+.sqchip em{font-style:normal;color:var(--muted);font-size:12.5px;margin-left:5px;font-variant-numeric:tabular-nums}
+.sqchip.on{background:var(--cell2);border-color:var(--cell2);color:#fff;cursor:default}
+.sqchip.on em{color:#fff;opacity:.85}
+.sqcard{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:11px 14px;margin:0 0 10px;min-width:0}
+.sqtop{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-bottom:5px}
+.sqctx{overflow-wrap:anywhere}
+.sqcard p{margin:0;line-height:1.55;max-width:86ch;overflow-wrap:anywhere}
+.sqact{margin-top:6px;font-size:13px}
+.sqflash,.sqflash>td,.sqflash>th{animation:sqflash 2.6s ease-out}
+@keyframes sqflash{0%,40%{background:color-mix(in srgb,var(--amber) 55%,transparent)}100%{background:transparent}}
+@media (max-width:560px){ .sqhead .chip{margin-left:0} .sqchip{font-size:13px;padding:6px 10px} }

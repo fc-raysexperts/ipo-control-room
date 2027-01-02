@@ -1,5 +1,48 @@
 # Changelog
 
+## Version 25 (2 January 2027)
+
+- **DRHP Data has the search box.** The "Search this tab" box now sits under its "Select Sections" table, and works exactly as on the other seven tabs (matches as cards with the words highlighted, a chip row to narrow to one section, "Show in section" to jump to the line). The tab now draws its table of sections with the same code as the other tabs (`js/views/sections.js`), so the two cannot drift apart. The look, the 16 sections and their short texts, the document links and the section you last chose are all as before. The old picker code in `js/views/drhp-data.js` and its styles in `css/drhp-data.css` are removed. A jump to a line inside a closed fold-out (the risk factor headings) opens the fold-out first.
+- **Figures search in the Data room.** The Figures part now has a search box, like Written details and Registers. It filters the table of the chosen firm by figure name, group, year or value (commas in numbers are ignored, so 1126 finds 1,126.10), highlights what it found, and shows every year while you search. The number on each firm button, and in the More Companies list, becomes the number of matching figures, and a firm with none is dimmed. If the chosen firm has no match, a button leads straight to the firm that has the most. Figures stated for a single date open by themselves when they match. The text stays when you switch to another part and come back.
+- **A little colour in the Data room.** Blues only, no icons: a deep blue table header with the latest year picked out, tinted group bands with a blue edge, the latest year column lightly tinted, blue count badges on the firm buttons, a coloured top edge on each kind of data tile, tinted paper headings in Written details, and a blue top edge on register cards. Negative figures are no longer shown in red. Everything is mixed from the theme colours, so dark mode follows.
+- **Figures tab.** Because DRHP Data now hands the whole tab to the page (not one section), the "places in the text that follow them" count on the Figures tab includes every DRHP Data section.
+
+Files changed: `js/views/live.js`, `css/live.css`, `js/views/drhp-data.js`, `css/drhp-data.css`, `js/views/sections.js`, `README.md`, `docs/CHANGELOG.md`, `package.json`.
+
+## Version 24 (2 January 2027)
+
+- **Search this tab.** Under the "Select Sections" table on Peer DRHPs, Order Book, Business Facts, FY26 Review, Plan and Targets, Meeting Prep and Figures there is now a search box. Typing looks through every section of the tab at once, including the introduction and the notes at the end. The matches come as cards, with the words found highlighted, the section each one is from (and the sub-heading it sits under), and a chip row to narrow the results to one section. "Show in section" opens that section and flashes the exact line. "Clear search" (or emptying the box, or choosing a cell) goes back to the section you had open.
+- **How it matches.** Every word typed (two letters or more) has to be in the line, in any order, and lines with the words side by side come first. Commas in numbers are ignored, so 1126 finds 1,126.10. A table row is read together with its column headings, so "heerapura equity" finds the equity row of the storage table. The first 30 cards show, with "Show more" for the rest.
+- **Figures.** The separate "Search figures" box is gone, because the shared box does the same job across its sections and looks the same as the other tabs.
+- **Nothing to maintain.** The search reads whatever the tab draws, so a new section or a new table row is searchable as soon as it is written. The search is cleared when you leave the tab and kept if the tab is redrawn.
+
+Files changed: `js/views/sections.js`, `css/sections.css`, `js/views/figures.js`, `README.md`, `docs/CHANGELOG.md`, `package.json`.
+
+## Version 23 (2 January 2027)
+
+- **Business Facts: twelve thin sections filled out.** Parks, BESS projects, Concentration, Top customer and supplier, FY27 so far, BESS factory, Debt, 2030 growth agenda, Items that could change the story, Ready answers, Use of proceeds and Cap table now carry between about 300 and 600 words each (tables and short points), up from one paragraph in most of them. Every line that was there before is kept as it was, and the section titles are unchanged, so the Select Sections picker works as before.
+- **New facts, and where they come from.** Zoho Books (RPEL, 1 April to 21 October 2026): FY27 sales by customer group and purchases by supplier, with the FY26 comparison. The Park Wise Capacities sheet in Drive (capacity given to clients in six parks). The MIS order list (order book by park and by customer group). The RREC registration letter for the Sanchore park. The DRHP data tab, the lender correspondence and the TEV notes for the BESS projects, the BESS factory, debt terms, the cap table and the use of proceeds.
+- **Left out on purpose.** Price terms of the BESS portfolio sale stay out of the page, as the existing text says. Litigation, settlements and other risk detail are not added to these sections.
+
+Files changed: `js/app.js`, `docs/CHANGELOG.md`, `package.json`.
+
+## Version 22 (2 January 2027)
+
+- **Select Sections on seven more tabs.** Peer DRHPs (8 sections), Order Book (6), Business Facts (16), FY26 Review (10), Plan and Targets (5), Meeting Prep (7) and Figures (8) now show one section at a time, in the same way as DRHP data. The "Select Sections" table of four columns sits under the introduction of each tab, the first section is open at the start, and a click on any cell swaps the section. The heading, introduction, tiles and notes of a tab stay on the page whichever section is chosen. On Figures the search box looks through all sections while something is typed. The table is built from the section blocks already in each tab, so a new `<div class="sec">` block becomes a cell by itself (see `js/views/sections.js`).
+- **Peer DRHPs** is cut into 8 blocks: the bankers, aftermarket and competing-issues tables are now separate sections.
+- **Tab names in capitals.** Every tab name in the menu, and the heading of each page, now starts every main word with a capital (Order Book, Plan and Targets, Who to Appoint and so on). The same names are capitalised where the text points to a tab.
+- **Data Room tab.** The four tiles are now inside a box titled "Select Data type" (the first tile, files read, is not clickable). The firm buttons are inside a box titled "Select Firm Name": row 1 holds the four firms with the most figures, row 2 is the drop-down "More Companies" with every other firm (Goblu Mobility and Rays Rooftop now sit there). A firm chosen from the drop-down is shown as chosen in the drop-down.
+
+Files changed: `js/views/sections.js` (new), `css/sections.css` (new), `js/views/live.js`, `css/live.css`, `js/app.js`, `js/views/drhp-data.js`, `js/views/week-checklist-drive.js`, `js/data/figures.js`, `index.html`, `README.md`, `docs/CHANGELOG.md`, `package.json`.
+
+## Version 21 (2 January 2027)
+
+- **DRHP data tab, one section at a time.** A "Select Sections" table of four columns (one cell for each section) sits under the heading. Only the chosen section is shown, and "What the numbers say" is shown first. Clicking another cell swaps the section. The choice is kept while the page stays open.
+- **DRHP data tab, documents referred to.** Under each point that is laid out one under the other (the single-column points), a line "Documents referred to" links the Google Drive files behind it. Tables with several columns never carry these lines. A point that rests only on the books of account, a chat or an email shows no line. The list is in `js/data/drhp-docs.js`, one entry for each point heading, and is edited there.
+- **Open by default.** The empty-folder points at the bottom of Drive sync, every point on DRHP chapters and every point on Expert notes now open when the page loads.
+
+Files changed: `js/views/drhp-data.js`, `js/data/drhp-docs.js` (new), `css/drhp-data.css`, `js/app.js`, `js/views/week-checklist-drive.js`, `index.html`, `README.md`, `docs/CHANGELOG.md`, `package.json`.
+
 ## Version 20 (29 December 2026)
 
 Fix: five folders on the Drive sync tab had links that went nowhere (RPEL DRHP - Final, RPEL Due Diligence Drafts, RPEL IPO Data Room, RPEL Industry Report (Draft), RPEL Restated Financial Information). New folders are now linked on their own. Needs the data room reader 1.4.1 (same update) for the automatic part; the five links work as soon as this page is live.

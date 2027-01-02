@@ -71,14 +71,14 @@ function weekDone(){ return WEEK.filter(function(w){ return S.week[w.id]; }).len
 function weekOverdue(){ var t = ymd(new Date()); return WEEK.filter(function(w){ return !S.week[w.id] && w.d < t; }).length; }
 function weekCard(){
   var done = weekDone(), nxt = WEEK.filter(function(w){ return !S.week[w.id]; })[0], dt = driveTotals();
-  return '<div class="sec"><h2>This week</h2><div class="box">'+
+  return '<div class="sec"><h2>This Week</h2><div class="box">'+
     '<p><b>'+done+' of '+WEEK.length+'</b> tasks done in the plan for Fri 23 to Fri 30 Oct 2026.'+(nxt ? ' Next: <b>'+esc(nxt.t)+'</b> ('+fmtD(nxt.d)+').' : ' Every task is ticked.')+' <button class="lk" data-v="week">Open the plan</button></p>'+
-    '<p style="margin:0">Data room: <b>'+dt.files+'</b> files in '+dt.folders+' folders and <b>'+dt.empty+'</b> folders with nothing in them.'+(driveFeedOn() ? liveReadLine() : '')+' <button class="lk" data-v="drive">Open Drive sync</button></p></div></div>';
+    '<p style="margin:0">Data room: <b>'+dt.files+'</b> files in '+dt.folders+' folders and <b>'+dt.empty+'</b> folders with nothing in them.'+(driveFeedOn() ? liveReadLine() : '')+' <button class="lk" data-v="drive">Open Drive Sync</button></p></div></div>';
 }
 function vWeek(){
   var done = weekDone(), od = weekOverdue(), today = ymd(new Date()), days = [], byDay = {};
   WEEK.forEach(function(w){ if (!byDay[w.d]) { byDay[w.d] = []; days.push(w.d); } byDay[w.d].push(w); });
-  var h = '<h2>This week</h2><p class="lede">Fri 23 to Fri 30 Oct 2026. Everything the Company controls, in the order to do it. Open a task for the steps, and tick it when the proof exists.</p>'+
+  var h = '<h2>This Week</h2><p class="lede">Fri 23 to Fri 30 Oct 2026. Everything the Company controls, in the order to do it. Open a task for the steps, and tick it when the proof exists.</p>'+
     '<div class="stats" style="grid-template-columns:repeat(3,1fr)"><div><strong id="wk-n">'+done+' / '+WEEK.length+'</strong><span>tasks done</span></div>'+
     '<div><strong id="wk-od">'+od+'</strong><span>overdue</span></div><div><strong>30 Oct</strong><span>target filing day</span></div></div>'+
     '<div class="note"><b>The 30 Oct filing is a target.</b> It holds only if the restated Ind AS financials arrive by 28 Oct and a lead manager (BRLM) is signed by 28 Oct. Your own roadmap puts the restatement at about 10 weeks. If either slips, move the dates and keep the rest of the week moving.</div>';
@@ -113,7 +113,7 @@ function chTiles(){
   return '<div class="stats" id="chtiles" style="grid-template-columns:repeat(5,minmax(0,1fr))">'+CH_ST.map(function(s){ return '<div><strong>'+cnt[s]+'</strong><span>'+esc(s)+'</span></div>'; }).join("")+'</div>';
 }
 function vChk(){
-  var h = '<h2>Checklist status</h2><p class="lede">The 34 DRHP chapters from your IPO checklist, checked on Fri 23 Oct 2026 against the 73-page Final DRHP and the Drive data room. Change a status when you close a gap and the counts follow.</p>'+
+  var h = '<h2>Checklist Status</h2><p class="lede">The 34 DRHP chapters from your IPO checklist, checked on Fri 23 Oct 2026 against the 73-page Final DRHP and the Drive data room. Change a status when you close a gap and the counts follow.</p>'+
     chTiles()+
     '<div class="tools"><label>Show <select id="chflt" class="csel"><option value="all">All chapters</option>'+CH_ST.map(function(s){ return '<option>'+esc(s)+'</option>'; }).join("")+'</select></label></div>'+
     '<div class="box tw"><table class="ct"><tr><th>#</th><th>Chapter</th><th>Status</th><th>Where it stands</th><th>Still missing</th><th>Who, by when</th><th>Data room</th></tr>';
@@ -263,7 +263,7 @@ function runFull(){
 }
 function vDrive(){
   var dt = driveTotals(), rs = driveRoots();
-  var h = '<h2>Drive sync</h2><p class="lede">This page is linked to your IPO data room, <b>Project Inferno - Offer Document Folders</b>. It shows what is uploaded for each DRHP chapter and which folders are still empty.</p>'+
+  var h = '<h2>Drive Sync</h2><p class="lede">This page is linked to your IPO data room, <b>Project Inferno - Offer Document Folders</b>. It shows what is uploaded for each DRHP chapter and which folders are still empty.</p>'+
     '<div class="stats" style="grid-template-columns:repeat('+(driveFeedOn() ? 4 : 3)+',1fr)"><div><strong>'+dt.files+'</strong><span>files in the data room</span></div>'+(driveFeedOn() ? '<div><strong>'+dt.read+'</strong><span>read and analysed</span></div>' : '')+'<div><strong>'+dt.folders+'</strong><span>sub-folders</span></div><div><strong>'+dt.empty+'</strong><span>sub-folders with nothing in them</span></div></div>'+
     '<div class="box" style="margin-top:16px"><div class="tools" style="margin-top:0">'+
     '<a class="btn" href="'+DRIVE_URL+SNAP.root+'" target="_blank" rel="noopener">Open the data room</a>'+
@@ -281,7 +281,7 @@ function vDrive(){
   var any = false;
   rs.forEach(function(r){
     if (!r.empties.length) return; any = true;
-    h += '<details><summary>'+esc(r.n)+' <span class="pill" style="margin-left:6px">'+r.empties.length+' empty</span></summary><ul>';
+    h += '<details open><summary>'+esc(r.n)+' <span class="pill" style="margin-left:6px">'+r.empties.length+' empty</span></summary><ul>';
     r.empties.forEach(function(f){
       var lv = S.live && S.live.emp[f.id], now = lv && (lv[0] + lv[1] > 0);
       h += '<li><a href="'+driveHref(f.id, f.p.split("/").pop())+'" target="_blank" rel="noopener">'+esc(f.p.split("/").slice(1).join(" / "))+'</a>'+(now ? ' <span class="pill ok">now has '+plural(lv[0],"file")+(lv[1] ? ' and '+plural(lv[1],"folder") : "")+'</span>' : "")+'</li>';
@@ -289,7 +289,7 @@ function vDrive(){
     h += '</ul></details>';
   });
   if (!any) h += '<p style="margin:0">No empty folders.</p>';
-  h += '</div></div><div class="note">This is a count of names and dates. It does not open any file, so a folder with files can still be missing the right document. The DRHP chapter statuses on the Checklist status tab are the ones to rely on.</div>';
+  h += '</div></div><div class="note">This is a count of names and dates. It does not open any file, so a folder with files can still be missing the right document. The DRHP chapter statuses on the Checklist Status tab are the ones to rely on.</div>';
   return h;
 }
 function driveStatPill(names){

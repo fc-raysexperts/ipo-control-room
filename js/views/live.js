@@ -13,7 +13,7 @@
      NOTHING of that is shown in any other view. */
 
 var LIVEDR = (window.LIVE_DATA && window.LIVE_DATA.f === 1) ? window.LIVE_DATA : null;
-var LVS = {sub: "fig", ent: null, years: false, q: "", topic: 0, papers: 8, flat: 40, rq: "", reg: 0, rn: 12};
+var LVS = {sub: "fig", ent: null, years: false, q: "", topic: 0, papers: 8, flat: 40, rq: "", reg: 0, rn: 12, fq: ""};
 
 function lvOn(){ return !!LIVEDR; }
 function lvWhen(iso){
@@ -216,30 +216,35 @@ function lvFmt(v, unit){
 }
 function lvNum(v, unit){ return lvFmt(v, unit); }
 function lvExact(v, unit){ return typeof v === "number" ? String(v) + (unit === "cr" ? " crore" : unit === "%" ? " %" : "") : String(v); }
-function lvFigCell(r){
-  var tip = "Exact value: " + lvExact(r[4], r[5]) + "\n" + LIVEDR.rankWords[r[6]] + " · " + lvSrc(r[7], r[8]);
-  return '<td class="figv' + (r[6] >= 4 ? ' lo' : '') + (r[4] < 0 ? ' neg' : '') + '" title="' + lvAttr(tip) + '">' + lvFmt(r[4], r[5]) + '</td>';
+function lvNorm(s){ return String(s).toLowerCase().replace(/(\d),(?=\d)/g, "$1"); }   /* 1,126 and 1126 are the same number */
+function lvFigWords(q){ return lvNorm(q).split(/\s+/).filter(function(w){ return w.length > 1; }); }
+function lvHasN(hay, words){ var i; for (i = 0; i < words.length; i++) if (hay.indexOf(words[i]) < 0) return false; return true; }
+function lvFigCell(r, words){
+  var tip = "Exact value: " + lvExact(r[4], r[5]) + "\n" + LIVEDR.rankWords[r[6]] + " · " + lvSrc(r[7], r[8]), t = lvFmt(r[4], r[5]);
+  var hit = words && words.some(function(w){ return /\d/.test(w) && lvNorm(t).indexOf(w) > -1; });
+  return '<td class="figv' + (r[6] >= 4 ? ' lo' : '') + (r[4] < 0 ? ' neg' : '') + '" title="' + lvAttr(tip) + '">' + (hit ? '<mark>' + t + '</mark>' : t) + '</td>';
 }
-function lvChips(keys, groups){
-  var top = keys.slice(0, 6), rest = keys.slice(6), h = '<div class="lvchips" role="group" aria-label="Company and basis">';
-  if (rest.indexOf(LVS.ent) > -1) top.push(LVS.ent);
+function lvChips(keys, groups, counts, words){
+  /* v22: one box titled "Select Firm Name". Row 1: the four firms with the most figures. Row 2: the drop-down "More Companies" holding every other firm.
+     v25: while something is typed in the figures search, the number on each button is the number of matching figures. */
+  var top = keys.slice(0, 4), rest = keys.slice(4), inRest = rest.indexOf(LVS.ent) > -1, searching = words.length > 0;
+  var h = '<div class="lvbox" id="lvfirms"><h3 class="lvboxh">Select Firm Name</h3><div class="lvfirms" role="group" aria-label="Company and basis">';
   top.forEach(function(k){
-    h += '<button class="lvchip' + (k === LVS.ent ? ' on' : '') + '" data-lvent="' + lvAttr(k) + '">' + esc(lvGroupLabel(groups[k])) + ' <span>' + groups[k].rows.length + '</span></button>';
+    var n = counts.c[k];
+    h += '<button class="lvchip' + (k === LVS.ent ? ' on' : '') + (searching && !n ? ' zero' : '') + '" data-lvent="' + lvAttr(k) + '" aria-pressed="' + (k === LVS.ent ? 'true' : 'false') + '">' + esc(lvGroupLabel(groups[k])) + ' <span>' + n + (searching ? (n === 1 ? ' match' : ' matches') : '') + '</span></button>';
   });
-  rest = rest.filter(function(k){ return top.indexOf(k) < 0; });
+  h += '</div>';
   if (rest.length) {
-    h += '<select id="lvent" class="csel" aria-label="More companies"><option value="">More companies…</option>' + rest.map(function(k){
-      return '<option value="' + lvAttr(k) + '">' + esc(lvGroupLabel(groups[k])) + ' (' + groups[k].rows.length + ')</option>';
-    }).join("") + '</select>';
+    h += '<div class="lvmore' + (inRest ? ' on' : '') + '"><select id="lvent" class="csel" aria-label="More Companies"><option value="" disabled' + (inRest ? '' : ' selected') + '>More Companies</option>' + rest.map(function(k){
+      return '<option value="' + lvAttr(k) + '"' + (k === LVS.ent ? ' selected' : '') + '>' + esc(lvGroupLabel(groups[k])) + ' (' + counts.c[k] + (searching ? (counts.c[k] === 1 ? ' match' : ' matches') : '') + ')</option>';
+    }).join("") + '</select></div>';
   }
   return h + '</div>';
 }
-function lvFigures(){
-  var groups = lvGroups(), keys = Object.keys(groups);
-  if (!keys.length) return '<p class="mini">No figures have been stored yet.</p>';
-  keys.sort(function(a, b){ return groups[b].rows.length - groups[a].rows.length; });
-  if (!LVS.ent || !groups[LVS.ent]) LVS.ent = lvDefaultGroup(groups);
-  var g = groups[LVS.ent], cols = {}, rowMap = {}, other = [], h = lvChips(keys, groups);
+
+/* what one company's figures look like: year columns, one line for each figure and scope, and the figures stated for a single date */
+function lvFigModel(g){
+  var cols = {}, rowMap = {}, other = [];
   g.rows.forEach(function(r){
     var col = lvPeriodCol(r[1]);
     if (!col) { other.push(r); return; }
@@ -248,36 +253,90 @@ function lvFigures(){
     if (!rowMap[rk]) rowMap[rk] = {mi: r[0], scope: g.cls === "other" ? r[3] : "", cells: {}};
     if (!rowMap[rk].cells[col] || r[1].indexOf("FY") === 0) rowMap[rk].cells[col] = r;
   });
-  var allCols = Object.keys(cols).sort().reverse(), colList = allCols.slice(0, LVS.years ? 12 : 6), perGroup = {}, rows = 0;
-  Object.keys(rowMap).forEach(function(rk){
-    var row = rowMap[rk];
-    if (!colList.some(function(c){ return row.cells[c]; })) return;
-    var gi = lvFigGroupOf(LIVEDR.metrics[row.mi][0]);
-    (perGroup[gi] || (perGroup[gi] = [])).push(row); rows++;
+  return {cols: Object.keys(cols).sort().reverse(), rowMap: rowMap, other: other};
+}
+function lvRowName(row){ return LIVEDR.metrics[row.mi][1] + (row.scope && row.scope !== "unspecified" ? " — " + lvTitleCase(row.scope) : ""); }
+function lvRowGroup(row){ var gi = lvFigGroupOf(LIVEDR.metrics[row.mi][0]); return {gi: gi, name: gi < LV_FIG_GROUPS.length ? LV_FIG_GROUPS[gi][0] : "Other figures"}; }
+/* everything the figures search looks at for one line: its group, its name, the years it has and the values in them */
+function lvRowText(row){
+  var parts = [lvRowGroup(row).name, lvRowName(row), String(LIVEDR.metrics[row.mi][0]).replace(/_/g, " ")];
+  Object.keys(row.cells).forEach(function(c){ var r = row.cells[c]; parts.push(c, lvFmt(r[4], r[5]), String(r[4])); });
+  return lvNorm(parts.join(" "));
+}
+function lvOtherText(r, g){
+  return lvNorm(LIVEDR.metrics[r[0]][1] + " " + String(LIVEDR.metrics[r[0]][0]).replace(/_/g, " ") + " " + (g.cls === "other" && r[3] && r[3] !== "unspecified" ? r[3] : "") + " " + r[1] + " " +
+    (/^\d{4}-\d{2}-\d{2}$/.test(r[1]) ? lvDay(r[1]) : "") + " " + lvFmt(r[4], r[5]) + " " + r[4]);
+}
+function lvFigState(){
+  var groups = lvGroups(), keys = Object.keys(groups), words = lvFigWords(LVS.fq), counts = {c: {}, all: 0}, best = null;
+  keys.sort(function(a, b){ return groups[b].rows.length - groups[a].rows.length; });
+  if (keys.length && (!LVS.ent || !groups[LVS.ent])) LVS.ent = lvDefaultGroup(groups);
+  keys.forEach(function(k){
+    var g = groups[k], n = 0, m;
+    if (!words.length) n = g.rows.length;
+    else {
+      m = lvFigModel(g);
+      Object.keys(m.rowMap).forEach(function(rk){ var row = m.rowMap[rk]; if (lvHasN(lvRowText(row), words)) n += Object.keys(row.cells).length; });
+      m.other.forEach(function(r){ if (lvHasN(lvOtherText(r, g), words)) n++; });
+    }
+    counts.c[k] = n; counts.all += n;
+    if (k !== LVS.ent && n && (!best || n > counts.c[best])) best = k;
   });
+  return {groups: groups, keys: keys, words: words, counts: counts, best: best};
+}
+function lvFigPane(st){
+  var g = st.groups[LVS.ent], words = st.words, searching = words.length > 0, m = lvFigModel(g), h = "", other = m.other, perGroup = {}, rows = 0, total = 0, n0 = st.counts.c[LVS.ent], elseN = st.counts.all - n0;
+  var colList = m.cols.slice(0, (LVS.years || searching) ? 12 : 6);   /* a search looks at every year the company has, up to 12 */
+  Object.keys(m.rowMap).forEach(function(rk){
+    var row = m.rowMap[rk];
+    if (!colList.some(function(c){ return row.cells[c]; })) return;
+    total++;
+    if (searching && !lvHasN(lvRowText(row), words)) return;
+    var gr = lvRowGroup(row);
+    (perGroup[gr.gi] || (perGroup[gr.gi] = [])).push(row); rows++;
+  });
+  if (searching) {
+    other = other.filter(function(r){ return lvHasN(lvOtherText(r, g), words); });
+    h += '<div class="lvphead"><h3>' + esc(lvGroupLabel(g)) + '</h3><span class="mini lvcount">' + rows + ' of ' + total + ' lines' + (other.length ? ' and ' + lvPlural(other.length, "single-date figure") : '') + ' match \u201c' + esc(LVS.fq.trim()) + '\u201d</span></div>';
+    if (!n0 && st.best) h += '<p class="lvelse">Nothing for this company matches. <button class="lk" data-lvent="' + lvAttr(st.best) + '">' + lvPlural(st.counts.c[st.best], "match").replace(/matchs$/, "matches") + ' in ' + esc(lvGroupLabel(st.groups[st.best])) + '. Show that company</button></p>';
+    else if (!n0) h += '<p class="mini">No company has a figure that matches \u201c' + esc(LVS.fq.trim()) + '\u201d.</p>';
+    else if (elseN > 0) h += '<p class="lvelse">' + lvPlural(elseN, "more match").replace(/matchs$/, "matches").replace(/^1 more matches$/, "1 more match") + ' in other companies. The numbers on the company buttons show where.</p>';
+  }
   if (rows) {
-    h += '<div class="box tw lvfigbox"><table class="lvt lvfig"><thead><tr><th>Figure, ₹ crore unless stated</th>' + colList.map(function(c){ return '<th>' + esc(c) + '</th>'; }).join("") + '</tr></thead><tbody>';
+    h += '<div class="box tw lvfigbox"><table class="lvt lvfig"><thead><tr><th>Figure, ₹ crore unless stated</th>' + colList.map(function(c){ return '<th>' + lvHl(c, words) + '</th>'; }).join("") + '</tr></thead><tbody>';
     Object.keys(perGroup).map(Number).sort(function(a, b){ return a - b; }).forEach(function(gi){
-      h += '<tr class="lvg"><th colspan="' + (colList.length + 1) + '">' + esc(gi < LV_FIG_GROUPS.length ? LV_FIG_GROUPS[gi][0] : "Other figures") + '</th></tr>';
+      h += '<tr class="lvg"><th colspan="' + (colList.length + 1) + '">' + lvHl(lvRowGroup(perGroup[gi][0]).name, words) + '</th></tr>';
       perGroup[gi].sort(function(a, b){ return (a.mi - b.mi) || (a.scope < b.scope ? -1 : a.scope > b.scope ? 1 : 0); }).forEach(function(row){
-        var name = LIVEDR.metrics[row.mi][1] + (row.scope && row.scope !== "unspecified" ? " — " + lvTitleCase(row.scope) : "");
-        h += '<tr><th scope="row">' + esc(name) + '</th>' + colList.map(function(c){ return row.cells[c] ? lvFigCell(row.cells[c]) : '<td class="nil">–</td>'; }).join("") + '</tr>';
+        h += '<tr><th scope="row">' + lvHl(lvRowName(row), words) + '</th>' + colList.map(function(c){ return row.cells[c] ? lvFigCell(row.cells[c], words) : '<td class="nil">–</td>'; }).join("") + '</tr>';
       });
     });
     h += '</tbody></table></div>';
-    if (allCols.length > 6) h += '<p class="lvyears"><button class="btn alt" data-lvyears="1">' + (LVS.years ? 'Show the latest 6 years only' : 'Show all ' + Math.min(allCols.length, 12) + ' years') + '</button></p>';
-  } else if (!other.length) h += '<p class="mini">No figures with a financial year for this company.</p>';
+    if (!searching && m.cols.length > 6) h += '<p class="lvyears"><button class="btn alt" data-lvyears="1">' + (LVS.years ? 'Show the latest 6 years only' : 'Show all ' + Math.min(m.cols.length, 12) + ' years') + '</button></p>';
+  } else if (!other.length && !searching) h += '<p class="mini">No figures with a financial year for this company.</p>';
   if (other.length) {
     other.sort(function(a, b){ return a[1] < b[1] ? 1 : a[1] > b[1] ? -1 : (a[0] - b[0]); });
     var lim = 400;
-    h += '<details class="lvd"><summary>Figures stated for a single date <span class="pill">' + other.length + '</span></summary><div class="tw"><table class="lvt"><thead><tr><th>Figure</th><th>Date</th><th>Value</th></tr></thead><tbody>' +
+    h += '<details class="lvd"' + (searching ? ' open' : '') + '><summary>Figures stated for a single date <span class="pill">' + other.length + '</span></summary><div class="tw"><table class="lvt"><thead><tr><th>Figure</th><th>Date</th><th>Value</th></tr></thead><tbody>' +
       other.slice(0, lim).map(function(r){
         var nm = LIVEDR.metrics[r[0]][1] + (g.cls === "other" && r[3] && r[3] !== "unspecified" ? " — " + lvTitleCase(r[3]) : "");
-        return '<tr><th scope="row">' + esc(nm) + '</th><td>' + esc(/^\d{4}-\d{2}-\d{2}$/.test(r[1]) ? lvDay(r[1]) : r[1]) + '</td>' + lvFigCell(r) + '</tr>';
+        return '<tr><th scope="row">' + lvHl(nm, words) + '</th><td>' + lvHl(/^\d{4}-\d{2}-\d{2}$/.test(r[1]) ? lvDay(r[1]) : r[1], words) + '</td>' + lvFigCell(r, words) + '</tr>';
       }).join("") + '</tbody></table></div>' +
       (other.length > lim ? '<p class="mini">The first ' + lim + ' of ' + other.length + ' are listed here.</p>' : "") + '</details>';
   }
   return h + '<p class="mini lvfoot">Each figure is shown once, from the best source: Zoho Books, then audited accounts, then other official papers, then live sites, then papers provided earlier. Hover over a figure for its exact value, paper and page. Figures in lighter type come from live sites or papers provided earlier.</p>';
+}
+function lvFigures(){
+  var st = lvFigState();
+  if (!st.keys.length) return '<p class="mini">No figures have been stored yet.</p>';
+  return '<div id="lvfirmbox">' + lvChips(st.keys, st.groups, st.counts, st.words) + '</div>' +
+    '<div class="tools"><input type="search" id="lvfq" placeholder="Search the figures, for example revenue or a year" aria-label="Search the figures" value="' + lvAttr(LVS.fq) + '"></div>' +
+    '<div id="lvfigpane">' + lvFigPane(st) + '</div>';
+}
+function lvPaintFig(){   /* the search box itself stays, so typing is not interrupted */
+  var st = lvFigState(), a = lvEl("lvfirmbox"), b = lvEl("lvfigpane");
+  if (!st.keys.length) return;
+  if (a) a.innerHTML = lvChips(st.keys, st.groups, st.counts, st.words);
+  if (b) b.innerHTML = lvFigPane(st);
 }
 
 /* ---- search helpers ---- */
@@ -406,12 +465,12 @@ function lvRegs(){
 function lvRoot(){
   var p = LIVEDR.prog, n = LIVEDR.n;
   function tile(sub, num, label){ return '<button class="lvtile' + (LVS.sub === sub ? ' on' : '') + '" data-lvsub="' + sub + '" aria-pressed="' + (LVS.sub === sub) + '"><strong>' + num + '</strong><span>' + label + '</span></button>'; }
-  var h = '<div class="lvtiles"><div class="lvtile static"><strong>' + p.doneDirect + ' <small>/ ' + p.direct + '</small></strong><span>data-room files read</span></div>' +
-    tile("fig", n.figures, "figures") + tile("txt", n.notes, "written details") + tile("reg", n.registers, "register entries") + '</div>';
+  var h = '<div class="lvbox" id="lvtype"><h3 class="lvboxh">Select Data type</h3><div class="lvtiles"><div class="lvtile static"><strong>' + p.doneDirect + ' <small>/ ' + p.direct + '</small></strong><span>data-room files read</span></div>' +
+    tile("fig", n.figures, "figures") + tile("txt", n.notes, "written details") + tile("reg", n.registers, "register entries") + '</div></div>';
   return h + '<div class="lvbody2">' + (LVS.sub === "txt" ? lvTxt() : LVS.sub === "reg" ? lvRegs() : lvFigures()) + '</div>';
 }
 function vLive(){
-  var h = '<h2>Data room</h2>';
+  var h = '<h2>Data Room</h2>';
   if (!LIVEDR) {
     return h + '<p class="lede">This tab fills itself from the daily read of the IPO data room. The first data file has not been published yet. It appears here after the next run of the data room reader (Actions, Data room ingest).</p>';
   }
@@ -466,6 +525,7 @@ document.addEventListener("input", function(e){
   if (!t) return;
   if (t.id === "lvq") { LVS.q = t.value; LVS.papers = 8; LVS.flat = 40; if (!lvWords(LVS.q).length && LVS.topic === -1) LVS.topic = 0; lvPaintPane(); }
   else if (t.id === "lvrq") { LVS.rq = t.value; LVS.rn = 12; lvPaintPane(); }
+  else if (t.id === "lvfq") { LVS.fq = t.value; lvPaintFig(); }
 });
 document.addEventListener("click", function(e){
   var b = e.target && e.target.closest ? e.target.closest("[data-lvsub],[data-lvent],[data-lvyears],[data-lvtopic],[data-lvreg],[data-lvmore]") : null;

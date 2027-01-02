@@ -66,8 +66,7 @@ function vFigs(){
   });
   h = '<h2>Figures</h2><p class="lede">Each number that appears on more than one tab is kept here once. Change it in <span class="figk">js/data/figures.js</span> and every tab that shows it follows.</p>' +
    '<div class="stats" style="grid-template-columns:repeat(3,1fr)"><div><strong>' + keys.length + '</strong><span>figures kept in one place</span></div><div><strong>' + places + '</strong><span>places in the text that follow them</span></div><div><strong>' + Object.keys(tabs).length + '</strong><span>tabs that use them</span></div></div>' +
-   '<div class="note"><b>How to change a number.</b> Open <span class="figk">js/data/figures.js</span>, change the <span class="figk">v</span> of the figure, save and reload. A worked-out figure (marked below) follows the figures it is calculated from, so edit those. Sentences that quote a percentage, a gap or a multiple worked out from a figure are still typed text: read the note on the figure and check them after a change.' + (nlive ? ' <b>' + nlive + ' figure(s) are currently overridden by a live feed.</b>' : '') + '</div>' +
-   '<div class="tools"><input type="search" id="figsearch" placeholder="Search figures" aria-label="Search figures"></div>';
+   '<div class="note"><b>How to change a number.</b> Open <span class="figk">js/data/figures.js</span>, change the <span class="figk">v</span> of the figure, save and reload. A worked-out figure (marked below) follows the figures it is calculated from, so edit those. Sentences that quote a percentage, a gap or a multiple worked out from a figure are still typed text: read the note on the figure and check them after a change.' + (nlive ? ' <b>' + nlive + ' figure(s) are currently overridden by a live feed.</b>' : '') + '</div>';
   FIG_GROUPS.forEach(function(g){
     h += '<div class="sec figg"><h2>' + g[1] + '</h2><div class="box tw"><table class="fg"><tr><th>Figure</th><th>Value</th><th>As of</th><th>Source</th><th>Used on</th></tr>';
     keys.forEach(function(k){
@@ -83,16 +82,3 @@ function vFigs(){
   });
   return h;
 }
-function figFilter(){
-  var q = (document.getElementById("figsearch").value || "").toLowerCase(), secs = document.querySelectorAll(".figg");
-  Array.prototype.forEach.call(secs, function(sec){
-    var any = false;
-    Array.prototype.forEach.call(sec.querySelectorAll("tr"), function(r, i){
-      if (i === 0) return;
-      var m = !q || r.textContent.toLowerCase().indexOf(q) >= 0;
-      r.hidden = !m; if (m) any = true;
-    });
-    sec.hidden = !any;
-  });
-}
-document.addEventListener("input", function(e){ if (e.target && e.target.id === "figsearch") figFilter(); });

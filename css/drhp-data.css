@@ -22,3 +22,14 @@ code{font-size:13px;background:var(--soft);padding:1px 5px;border-radius:5px}
 .ddi p{margin:0 0 6px;max-width:92ch;line-height:1.5}
 .ddi small{display:block;color:var(--muted);font-size:12.5px}
 @media (max-width:820px){ .ddi{padding:12px 14px} }
+
+/* ---- v21: document lines (the Select Sections table is drawn by sections.js since v25) ---- */
+.ddref{display:block;margin-top:6px;font-size:12.5px;line-height:1.5;color:var(--muted)}
+.ddref b{color:var(--ink);font-weight:600}
+.ddref a{color:var(--cell2);text-decoration:none;font-weight:600;word-break:break-word}
+.ddref a:hover{text-decoration:underline}
+.ddref small{display:inline;color:var(--muted);font-size:12px}
+.ddsep{color:var(--muted)}
+.ddi .ddref{margin-top:8px}
+.ddi .ddref b{display:inline;font-size:inherit;margin:0}
+.ddi .ddref small{display:inline}

@@ -25,7 +25,7 @@ var FIG_GROUPS = [
 var FIGS = {
 
  /* ---- FY27 so far (Zoho Books, standalone, unaudited) ---- */
- rev_fy27_21oct: {v:448.00, d:2, label:'Revenue from operations, 1 Apr to 21 Oct 2026', unit:'₹ Cr', asof:'21 Oct 2026', src:'Zoho Books', g:'fy27', note:'The staircase on Plan and targets (percent done, still to book, needed a month) is worked out by hand. Check it after a change.'},
+ rev_fy27_21oct: {v:448.00, d:2, label:'Revenue from operations, 1 Apr to 21 Oct 2026', unit:'₹ Cr', asof:'21 Oct 2026', src:'Zoho Books', g:'fy27', note:'The staircase on Plan and Targets (percent done, still to book, needed a month) is worked out by hand. Check it after a change.'},
  rev_fy27_23oct: {v:448.11, d:2, label:'Revenue from operations, 1 Apr to 23 Oct 2026', unit:'₹ Cr', asof:'23 Oct 2026', src:'Zoho Books', g:'fy27'},
  rev_h1_fy27: {v:388.36, d:2, label:'Revenue, April to September 2026', unit:'₹ Cr', asof:'30 Sep 2026', src:'Zoho Books', g:'fy27'},
  profit_fy27: {v:112.04, d:2, label:'Profit as booked, 1 Apr to 21 Oct 2026 (before depreciation and income tax)', unit:'₹ Cr', asof:'21 Oct 2026', src:'Zoho Books', g:'fy27'},

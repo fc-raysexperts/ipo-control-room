@@ -11,6 +11,7 @@ css/styles.css                      base styles (light and dark theme variables 
 css/tabs.css                        styles for This week, Checklist status and Drive sync
 css/drhp-data.css                   styles for the DRHP data tab
 css/live.css                        styles for the Data room tab, the hints on Documents and data, and the Internal tab
+css/sections.css                    styles for the "Select Sections" table and the "Search this tab" box on the long tabs
 js/data/figures.js                  the numbers that appear on more than one tab, kept once (edit the numbers here)
 js/data/week-plan.js                the week plan (23 to 30 Oct 2026), pre-IPO steps, timeline, risks
 js/data/chapters.js                 the 34 DRHP chapters: status, evidence, owner
@@ -18,19 +19,21 @@ js/data/drive-snapshot.js           snapshot of the data-room folders (23 Oct 20
 js/data/docs-map.js                 which data-room folders belong to which document group
 js/data/drhp-risk.js                risk-factor titles of the Final DRHP
 js/data/drhp-newer.js               "Newer than the Final DRHP" rows
+js/data/drhp-docs.js                `Documents referred to` lines (Drive files) under the DRHP data points
 js/data/docs-rules.js               what to look for in the data room for each checklist item (one line per item)
 live/data.js                        WRITTEN BY THE DAILY JOB from the database: figures, written details, registers, file counts, internal block. Never edit or upload it by hand
 js/views/figures.js                 the code behind the figures and the Figures tab (normally not edited)
 js/views/live.js                    code of the Data room and Internal tabs, the live counts and the hints on Documents and data
 js/views/week-checklist-drive.js    code of the This week, Checklist status and Drive sync tabs
 js/views/drhp-data.js               code and figures of the DRHP data tab (16 sections)
+js/views/sections.js                "Select Sections" table (one section at a time) for DRHP Data, Peer DRHPs, Order Book, Business Facts, FY26 Review, Plan and Targets, Meeting Prep and Figures and the "Search this tab" box under it
 js/app.js                           core: saved state, navigation and the original tabs
 docs/CHANGELOG.md                   what changed in each version
 vercel.json                         Vercel settings (no-index headers)
 package.json                        only holds the dev shortcuts
 ```
 
-The scripts in `index.html` must stay in this order: `js/data/figures.js` and `js/views/figures.js` first, then the other data files (including `js/data/docs-rules.js` and `live/data.js`), then the tab files (`js/views/live.js` before `js/views/week-checklist-drive.js`), then `js/app.js`.
+The scripts in `index.html` must stay in this order: `js/data/figures.js` and `js/views/figures.js` first, then the other data files (including `js/data/docs-rules.js` and `live/data.js`), then the tab files (`js/views/live.js` before `js/views/week-checklist-drive.js`, and `js/views/sections.js` after them), then `js/app.js`.
 
 ## Which file to edit
 
@@ -41,9 +44,12 @@ The scripts in `index.html` must stay in this order: `js/data/figures.js` and `j
 | Status, evidence or owner of a DRHP chapter | `js/data/chapters.js` |
 | The saved Drive folder counts | `js/data/drive-snapshot.js` |
 | A fact that is newer than the DRHP | `js/data/drhp-newer.js` (one row per fact: topic, text, date and source) |
+| A Drive document behind a DRHP data point | `js/data/drhp-docs.js` (add the file under `files`, then its key under the point heading in `refs`) |
 | Risk-factor titles | `js/data/drhp-risk.js` |
+| Put another tab on the "Select Sections" table and its search box, or give a section a shorter cell text | `SEC_TABS` in `js/views/sections.js` (each `<div class="sec"><h2>Title</h2>...</div>` block of a listed tab becomes one cell by itself) |
+| Change what the "Search this tab" box looks through | `SEC_ITEM_SEL` in `js/views/sections.js` (table rows, points, notes, sub-headings and tiles are searched; nothing has to be listed for a new section) |
 | A figure or table on the DRHP data tab | `js/views/drhp-data.js` (one `ddSec(...)` per section, tables made by `ddTbl(...)`) |
-| The original tabs (Start here, Roadmap, Can we list, Order book, FY26 review, Plan and targets and so on) | `js/app.js` (one function per tab: `vOverview`, `vRoadmap`, `vElig`, `vTeam`, `vDocs`, `vDrhp`, `vPeers`, `vOrder`, `vFacts`, `vAudit`, `vPlan`, `vPrep`, `vRules`, `vNotes`, `vGloss`, `vSrc`) |
+| The original tabs (Start Here, Roadmap, Can We List, Order Book, FY26 Review, Plan and Targets and so on) | `js/app.js` (one function per tab: `vOverview`, `vRoadmap`, `vElig`, `vTeam`, `vDocs`, `vDrhp`, `vPeers`, `vOrder`, `vFacts`, `vAudit`, `vPlan`, `vPrep`, `vRules`, `vNotes`, `vGloss`, `vSrc`) |
 | The tab list or its order | `VIEWS` and `RENDER` in `js/app.js` (the Internal tab stays last) |
 | Which checklist items get a "Found in the data room" line | `js/data/docs-rules.js` |
 | What is hidden from the main tabs and shown only on Internal | `HIDDEN_*` and `RED_STATUS` at the top of `pipeline/lib/publish.js` |
